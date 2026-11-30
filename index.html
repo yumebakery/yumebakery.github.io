@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Sweet Factory ERP v2</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet"><script src="https://cdn.tailwindcss.com"></script><script crossorigin src="https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.production.min.js"></script><script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.production.min.js"></script><script>window.__SB_CONFIG__={url:'https://cdijkaaaswaoyboktbwk.supabase.co',anonKey:'sb_publishable_A9wUjujOnBmW-EbPPM-kyw_rDwzLf0_',cloudOnly:true};</script><script defer crossorigin src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script><script>window.__ERP_BUILD_ID__="7d9a22b94144";window.__ERP_BUILT_AT__="2026-11-29T15:16:46";</script>
+<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Sweet Factory ERP v2</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet"><script src="https://cdn.tailwindcss.com"></script><script crossorigin src="https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.production.min.js"></script><script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.production.min.js"></script><script>window.__SB_CONFIG__={url:'https://cdijkaaaswaoyboktbwk.supabase.co',anonKey:'sb_publishable_A9wUjujOnBmW-EbPPM-kyw_rDwzLf0_',cloudOnly:true};</script><script defer crossorigin src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script><script>window.__ERP_BUILD_ID__="3776d10d5795";window.__ERP_BUILT_AT__="2026-11-30T18:01:41";</script>
 </head><body class="bg-slate-50"><div id="root">กำลังโหลด...</div>
 
 <!--src/00-core.js--><script>
@@ -12773,6 +12773,93 @@ function purchaseVatByPeriod(state){
   for(const [k, v] of out) out.set(k, _r2(v));
   return out;
 }
+// 🆕 VBS1: ตัวกรองเดียวของภาษีขายที่เข้างวด (ใช้ร่วม salesVatByMonth ใน mod-accounting / vatBranchSplit — กันสูตรแยกกัน เหมือน _purchaseVatEach)
+//   ลำดับ/เงื่อนไข/ตัวเลข = salesVatByMonth เดิมทุกบรรทัด (ใบกำกับขาย → ขายสาขา → จำหน่ายทรัพย์สิน → POS) · cb(ym, row)
+//   row = { t:'si'|'sl'|'disp'|'pos', id, base, vat, branch } · branch = สาขาดิบบนเอกสาร ('' = ไม่ระบุ · id ตรงทุกตัวอักษร ห้าม trim)
+function _salesVatEach(state, start, end, cb){
+  for(const si of ((state && state.salesInvoices) || [])){
+    if(si.voided || !((si.vat||0) > 0) || !inDateRange(si.invDate, start, end)) continue;
+    if(siVatExcluded(si)) continue;   // 🆕 SALES_HISTORY: ใบขายนำเข้า Ecount มี.ค.–ก.ย. ยื่น ภ.พ.30 ใน Ecount แล้ว (ไม่นับซ้ำ)
+    // ฐาน VAT ขาย = ผลรวม ex-VAT ของบรรทัดที่มี VAT จริง (บิลผสม 0%/7% นับเฉพาะส่วน 7%) · fallback subtotal
+    const vbase = (si.lines && si.lines.length) ? si.lines.reduce((t,l) => t + ((Number(l.lineVat)||0) > 0 ? (Number(l.lineEx)||0) : 0), 0) : Number(si.subtotal||0);
+    cb((si.invDate||'').slice(0,7), { t:'si', id:si.id, base:vbase, vat:Number(si.vat)||0, branch:si.branch || '' });
+  }
+  for(const sl of ((state && state.salesLight) || [])){
+    if(sl.voided || !((sl.vat||0) > 0) || !inDateRange(sl.date, start, end)) continue;
+    cb((sl.date||'').slice(0,7), { t:'sl', id:sl.id, base:Number(sl.subtotal)||0, vat:Number(sl.vat)||0, branch:sl.branch || '' });   // sales-light = ราคารวม VAT → subtotal คือฐานที่ถอดแล้ว
+  }
+  // VAT ขายจากการจำหน่ายทรัพย์สิน — JE source='asset_disposal' ไม่มีใบกำกับขายคู่ → scan JE · สาขา = je.branchId (reducer ตั้งจาก asset.branch)
+  for(const je of ((state && state.journalEntries) || [])){
+    if(je.status !== 'posted' || je.voided || je.source !== 'asset_disposal' || !inDateRange(je.date, start, end)) continue;
+    const vatLine = (je.lines||[]).find(l => (l.accountCode==='2200' || l.accountId==='2200') && (Number(l.credit)||0) > 0);
+    const outVat = vatLine ? (Number(vatLine.credit)||0) : 0;
+    if(outVat <= 0) continue;
+    cb((je.date||'').slice(0,7), { t:'disp', id:je.id, base:Number((outVat/0.07).toFixed(2)), vat:outVat, branch:je.branchId || je.branch || '' });   // ฐานภาษี = VAT/7%
+  }
+  // VAT ขายจากการนำเข้า POS — vatBase/vatAmt ที่ persist บน posImport
+  for(const pi of ((state && state.posImports) || [])){
+    if(pi.status === 'voided' || !inDateRange(pi.importDate, start, end)) continue;
+    const outVat = Number(pi.vatAmt)||0;
+    if(outVat <= 0) continue;
+    cb((pi.importDate||'').slice(0,7), { t:'pos', id:pi.id, base:Number(pi.vatBase)||Number((outVat/0.07).toFixed(2)), vat:outVat, branch:pi.branchId || '' });
+  }
+}
+// 🆕 VBS1 (เจ้าของ 30 พ.ย.): รหัสสาขาภาษี 5 หลักของสถานประกอบการ — taxBranchCode (ถ้าตั้ง) › branchCode · HQ ไม่มีรหัส = '00000' · สาขาไม่มีรหัส = ''
+function vatBranchTaxCode(branch){
+  if(!branch) return '';
+  return normalizeBranchCode(branch.taxBranchCode) || sellerBranchCode(branch);
+}
+// 🆕 VBS1: แยกภาษีขาย/ซื้อของงวด ym ตามสถานประกอบการ — ใช้กรอกใบแนบ ภ.พ.30 ยื่นรวม (e-filing ต้องกรอกแยกสาขา) · แสดงผลเท่านั้น
+//   ยอดรวม = salesVatForPeriod / purchaseVatForPeriod เดิมพอดี (ตัวกรองเดียวกัน _salesVatEach / _purchaseVatEach · เศษปัดใส่แถวยอดมากสุด)
+//   ภาษีซื้อทุกใบออกในนามสำนักงานใหญ่ (เจ้าของยืนยัน) → ลง HQ ทั้งหมด
+//   เอกสารไม่ระบุสาขา → HQ (นับ noBranch) · ระบุสาขาที่ไม่มีในระบบ → HQ (นับ unknown + เตือน) · id สาขาตรงทุกตัวอักษร ('ํYume005')
+//   คืน { ym, hqId, rows:[{ branchId, code, name, hq, outBase, outVat, inBase, inVat, nSi, nSl, nPos, nDisp }], total:{…},
+//         noBranch:{ n, vat }, unknown:{ n, vat, ids }, posMissing:[{ branchId, name }] }
+//   rows = HQ เสมอ (แถวแรก) + สาขาที่มีตัวเลข ≠ 0 เรียงตามรหัส · posMissing = หน้าร้าน active ที่ไม่มีนำเข้า POS เดือนนี้
+function vatBranchSplit(state, ym){
+  const brs = ((state && state.branches) || []).filter(b => b && b.id != null && b.id !== '');
+  const byId = new Map(brs.map(b => [b.id, b]));
+  const hqId = getHQBranchId(state || {});
+  const acc = new Map();
+  const row = (id) => {
+    let r = acc.get(id);
+    if(!r){ const b = byId.get(id) || null;
+      r = { branchId:id, code: b ? vatBranchTaxCode(b) : (id === hqId ? '00000' : ''), name: b ? (b.name || b.id) : (id === hqId ? 'สำนักงานใหญ่' : id), hq: id === hqId,
+        outBase:0, outVat:0, inBase:0, inVat:0, nSi:0, nSl:0, nPos:0, nDisp:0 };
+      acc.set(id, r); }
+    return r;
+  };
+  row(hqId);
+  const CNT = { si:'nSi', sl:'nSl', pos:'nPos', disp:'nDisp' };
+  const noBranch = { n:0, vat:0 }, unknown = { n:0, vat:0, ids:[] };
+  let outBase = 0, outVat = 0;
+  const start = ym + '-01', end = ymEnd(ym);
+  if(start && end) _salesVatEach(state, start, end, (y, r) => {
+    if(y !== ym) return;
+    outBase += r.base; outVat += r.vat;   // ลำดับบวกเดียวกับ salesVatByMonth → ยอดรวมตรงทุกสตางค์
+    let id = r.branch;
+    if(id === '' || id == null){ id = hqId; noBranch.n++; noBranch.vat += r.vat; }
+    else if(!byId.has(id)){ unknown.n++; unknown.vat += r.vat; if(!unknown.ids.includes(id)) unknown.ids.push(id); id = hqId; }
+    const x = row(id); x.outBase += r.base; x.outVat += r.vat; x[CNT[r.t]]++;
+  });
+  const p = purchaseVatForPeriod(state, ym), hq = row(hqId);
+  hq.inBase = p.base; hq.inVat = p.vat;
+  const total = { outBase:_r2(outBase), outVat:_r2(outVat), inBase:p.base, inVat:p.vat, nSi:0, nSl:0, nPos:0, nDisp:0, inCount:p.count };
+  let rows = Array.from(acc.values());
+  for(const r of rows){ r.outBase = _r2(r.outBase); r.outVat = _r2(r.outVat); for(const k of ['nSi','nSl','nPos','nDisp']) total[k] += r[k]; }
+  // เศษปัดรายแถว → แถวยอดมากสุด ให้ผลรวมแถว = ยอดรวมเป๊ะ (ช่องในแบบ = ผลรวมช่องแยกสาขา)
+  for(const k of ['outBase','outVat']){
+    const d = _r2(total[k] - rows.reduce((t, r) => t + r[k], 0));
+    if(Math.abs(d) >= 0.005){ const big = rows.reduce((m, r) => Math.abs(r[k]) > Math.abs(m[k]) ? r : m, rows[0]); big[k] = _r2(big[k] + d); }
+  }
+  const nz = (r) => Math.abs(r.outBase) >= 0.005 || Math.abs(r.outVat) >= 0.005 || Math.abs(r.inBase) >= 0.005 || Math.abs(r.inVat) >= 0.005 || (r.nSi + r.nSl + r.nPos + r.nDisp) > 0;
+  rows = [hq].concat(rows.filter(r => r !== hq && nz(r)).sort((a, b) => ((a.code ? 0 : 1) - (b.code ? 0 : 1)) || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0) || String(a.name).localeCompare(String(b.name))));
+  // หน้าร้านที่ยังไม่มีนำเข้า POS ในเดือนนี้ (นับทุกใบที่ไม่ยกเลิก แม้ VAT 0) → หมายเหตุใต้ตาราง
+  const posBr = new Set(((state && state.posImports) || []).filter(pi => pi && pi.status !== 'voided' && String(pi.importDate || '').slice(0, 7) === ym).map(pi => pi.branchId));
+  const posMissing = brs.filter(b => b.branchType === 'store' && b.active !== false && !posBr.has(b.id)).map(b => ({ branchId:b.id, name:b.name || b.id }));
+  noBranch.vat = _r2(noBranch.vat); unknown.vat = _r2(unknown.vat);
+  return { ym, hqId, rows, total, noBranch, unknown, posMissing };
+}
 // ตัวล็อกที่ด่านเรียงเดือน FILE/UNLOCK ใช้ = vatLockUntil เท่านั้น (ไม่ปน periodLockUntil — ARC-4)
 function vatFilingLockOf(state){ return String((state && state.settings && state.settings.vatLockUntil) || ''); }
 // ดัชนีบันทึกยื่น (สร้างครั้งเดียวต่อ render) — filedByDoc: 'inv:id'/'memo:id' → บันทึก · activeFilings: ym → บันทึก status filed ล่าสุด
@@ -23166,7 +23253,7 @@ Object.assign(global.ERP, {
   approvalIsProposer, PRICE_FIX_LIVE, priceFixLive, priceFixOpenForInv, invPriceApprovalPending, grPriceApprovalPending, grPriceFixHold, priceFixList, invAmountVsGrDiff, invOverrideDeny,   // 🆕 PRICE-FIX ขั้น 3 (+ invOverrideDeny ขั้น 4)
   TAXINV_VAT_TOL, invTaxMultiOk, invTaxInvViews, invTaxInvViewOf, invTaxInvBlankView, invTaxUncoveredVat, invTaxPaperSum, invTaxInvProgress, invTaxInvLabel, invTaxInvNumbers, vatDocKey,   // 🆕 MULTI-TAXINV
   ymOf, ymAdd, ymDiff, ymEnd, vatDeferred, vatDeferUsed, VAT_DEFER_ONCE_MSG, vatClaimDateOf, vatClaimWindowEnd, vatPaperDateBase, vatPendingDeadlineYm, supMemoNettedInInv, memoVatBase, pendingTaxInvIds,
-  purchaseVatForPeriod, purchaseVatByPeriod, vatFilingLockOf, vatClaimIndex, siDateGuard, siBranchIssueBlock, siAllowedBranches, siDefaultBranch, sibr1SetExcluded, siParseDisc, siLineCalc, siJeLines, SI_EDIT_REASONS, siBuildLines, siDraftFromSi, siKitSplitPrices, planSiEdit, siEditBlock, siPrintedForEdit, siEditPolicy, siEditHold, siEditMoneyAmt, siLastEventAt, SI_EDIT_AT_SKEW_MS, SI_EDIT_AT_FLOOR, siEditMoneyReview, siEditMoneyAcker, siEditRecallNeeded, siEditOverpaid, SI_EDIT_ACK_OUT, siEditAckLabel, siEditGoodsReview, siOriginalDue, siEditDraftHash, siCustomerSnapshot, siCustomerRefreshInfo, siCustSig:_siCustSig, netDispatchRecs, purchaseVatDocs, purchaseVatClaimState, vatExpireJeLive, jeCr1150, vatNaturalClaimYm, vatFirstOpenYm, vatLockedWithoutFiling,
+  purchaseVatForPeriod, purchaseVatByPeriod, _salesVatEach, vatBranchTaxCode, vatBranchSplit, vatFilingLockOf, vatClaimIndex, siDateGuard, siBranchIssueBlock, siAllowedBranches, siDefaultBranch, sibr1SetExcluded, siParseDisc, siLineCalc, siJeLines, SI_EDIT_REASONS, siBuildLines, siDraftFromSi, siKitSplitPrices, planSiEdit, siEditBlock, siPrintedForEdit, siEditPolicy, siEditHold, siEditMoneyAmt, siLastEventAt, SI_EDIT_AT_SKEW_MS, SI_EDIT_AT_FLOOR, siEditMoneyReview, siEditMoneyAcker, siEditRecallNeeded, siEditOverpaid, SI_EDIT_ACK_OUT, siEditAckLabel, siEditGoodsReview, siOriginalDue, siEditDraftHash, siCustomerSnapshot, siCustomerRefreshInfo, siCustSig:_siCustSig, netDispatchRecs, purchaseVatDocs, purchaseVatClaimState, vatExpireJeLive, jeCr1150, vatNaturalClaimYm, vatFirstOpenYm, vatLockedWithoutFiling,
   // Date range helpers
   useDateRange, DateRangeBar, usePaged, Pager, usePersistedTab, useReloadDraft, navigateTo, TAB_EVENT, TAB_CHANGED_EVENT, readPersistedTabs,
   OPEN_DOC_EVENT, requestOpenDoc, useOpenDoc, TOKENS,
@@ -103241,6 +103328,42 @@ function ShortChangeModal({ po:poProp, lineIdx, state, dispatch, user, onClose, 
 }
 function _sdcTsDay(t){ const d = new Date(Number(t) || 0), p = (x) => String(x).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); }
 
+// 🆕 ADVL1 (เจ้าของ 30 พ.ย.): PO ตั้งหนี้ล่วงหน้าแล้ว → จัดซื้อกด «🔧 แก้เต็ม»/«❌ ยกเลิก» ไม่ได้ (เดิมเปิดหน้าแก้ได้ ไปติดด่านตอนบันทึก → จัดซื้อเข้าใจว่าแก้ได้แล้ว)
+//   → { refs, stage, steps[] } บอกว่าใบอยู่ขั้นไหน + ให้บัญชีถอยอะไรตามลำดับ | null (ไม่ได้ล็อก) · อ่านอย่างเดียว · reducer ยังกันแก้เงินเหมือนเดิม (poFullEditDenyReason)
+function poAdvEditLock(state, po){
+  if(!global.ERP.poAdvanceInvLive(po)) return null;
+  const E = global.ERP, ids = Array.from(new Set([po.invoiceId].concat(po.splitInvoiceIds || []).filter(Boolean)));
+  const invs = ((state && state.invoices) || []).filter(i => i && ids.includes(i.id) && !i.voided);
+  const refs = E.poAdvanceInvRefs(state, po), multi = invs.length > 1 ? ' (ครบทุกใบ)' : '';
+  const pnTxt = 'PO ' + (po.poNumber || '') + ' ';
+  const tail = '\n\n(เลื่อนวันส่ง/หมายเหตุ ใช้ «✏️ note/due» ได้เลย)';
+  // UAT ADVL1 #4: PO ยังจำเลขใบ แต่หาใบที่ยังมีผลไม่เจอ (ยกเลิกแล้วลิงก์ค้าง / ยังซิงก์ไม่ถึงเครื่องนี้) → ไม่สั่งให้ยกเลิกใบที่ไม่มีปุ่มให้กด
+  if(!invs.length){
+    const _r = ids.join(', ') || 'ใบตั้งหนี้ล่วงหน้า';   // ใบหาไม่เจอ = ไม่มีเลข PI ให้แสดง → ใช้รหัสใบที่ PO จำไว้ให้ผู้ดูแลค้น
+    const steps = ['กด 🔄 รีเฟรชหน้า (ใบอาจยังโหลดไม่ถึงเครื่องนี้)', 'ถ้ายังขึ้นป้ายนี้ → แจ้งผู้ดูแลระบบ (PO ยังผูกใบ ' + _r + ' ที่ถูกยกเลิกแล้ว/หาไม่เจอ)'];
+    return { refs:_r, stage:'หาใบตั้งหนี้ไม่เจอ', steps, text:pnTxt + 'ยังผูกใบตั้งหนี้ล่วงหน้าอยู่ แต่เครื่องนี้หาใบนั้นไม่เจอ — แก้เต็ม/ยกเลิก PO ยังไม่ได้\n' + steps.map((x, i) => (i + 1) + ') ' + x).join('\n') + tail };
+  }
+  const payOf = (p) => invs.some(i => E.payRefsInv(p, i.id)) && !p.reversed && !p.voided && (p.status || 'posted') !== 'cancelled';
+  const pays = ((state && state.payments) || []).filter(payOf);
+  const pend = pays.filter(p => (p.approvalStatus || 'approved') === 'pending');
+  const done = pays.filter(p => (p.approvalStatus || 'approved') === 'approved');
+  const paid = invs.some(i => (Number(i.paidAmount) || 0) > 0.005);
+  const pvs = (l) => l.map(p => p.pvNumber || p.id).join(', ');
+  const grpPend = pend.some(p => (p.invoiceIds || []).length > 1 || (p.allocations || []).length > 1);
+  const stage = paid ? 'จ่ายเงินแล้ว' + (done.length ? ' (' + pvs(done) + ')' : '') : pend.length ? 'ส่งขอจ่าย รออนุมัติจ่าย (' + pvs(pend) + ')' : 'ตั้งหนี้แล้ว ยังไม่จ่าย';
+  let steps;
+  if(paid){
+    // UAT ADVL1 #1: โอนเงินไปแล้วจริง = ห้ามย้อนการจ่าย (สมุดจะบอกว่ายังไม่จ่ายทั้งที่เงินออกไปแล้ว) → ใบลดหนี้/PO ใหม่ส่วนเพิ่ม
+    steps = ['ถ้าโอนเงินไปแล้วจริง ห้ามย้อนการจ่าย: ราคาลด/ยกเลิกบางรายการ → ขอใบลดหนี้จากผู้ขาย แล้วบัญชีบันทึก «💳 CN/DN» · ของเพิ่ม/ราคาเพิ่ม → เปิด PO ใบใหม่เฉพาะส่วนที่เพิ่ม',
+      'ถ้าบันทึกจ่ายผิด (ยังไม่ได้โอนจริง) → บัญชีกด «🔄 ยกเลิก» ที่ ' + (pvs(done) || 'ใบสำคัญจ่าย') + ' (แท็บ ✅ รายการที่จ่ายแล้ว) แล้วกด «↩️ ย้อนไปตั้งหนี้» ที่ใบ ' + refs + multi + ' → ปุ่ม «🔧 แก้เต็ม» จะกลับมา'];
+  } else {
+    steps = [
+      pend.length ? 'บัญชีเปิดใบ ' + refs + ' กด «🚫 ยกเลิกคำขอจ่ายนี้» ' + pvs(pend) + (grpPend ? ' (คำขอนี้รวมหลายบิล — บิลอื่นต้องส่งขอจ่ายใหม่)' : '') : null,
+      'บัญชีกด «↺ ขอแก้ PO» ที่ใบ ' + refs + multi + ' (ย้อนใบตั้งหนี้ + เปิด PO ให้จัดซื้อแก้ ในคำขอเดียว · รอผู้อนุมัติกด)',
+      'PO กลับมาให้แก้ → จัดซื้อแก้แล้วส่งอนุมัติตามปกติ · บัญชีตั้งหนี้ใหม่หลัง PO ฉบับใหม่อนุมัติแล้ว'].filter(Boolean);
+  }
+  return { refs, stage, steps, text:pnTxt + 'บัญชีตั้งหนี้ล่วงหน้าแล้ว (' + refs + ' · ' + stage + ') — จัดซื้อแก้ราคา/จำนวน/ยกเลิก PO เองไม่ได้\nต้องแก้ → แจ้งบัญชีให้ย้อนก่อน:\n' + steps.map((x, i) => (i + 1) + ') ' + x).join('\n') + tail };
+}
 function PODetailModal({ po:poProp, state, dispatch, user, onClose, viewOnly }){
   // 🆕 APPROVAL-DOCLINK UAT M1: viewOnly = เปิดจากการ์ดคำขออนุมัติ → ดูอย่างเดียว (ซ่อนทุกปุ่มที่บันทึก · เหลือพิมพ์/ปิด)
   const ro = !!viewOnly;
@@ -103280,6 +103403,7 @@ function PODetailModal({ po:poProp, state, dispatch, user, onClose, viewOnly }){
   const isCancelled = po.status === 'cancelled';
   const canEditSoft = !isCancelled && hasPerm(user, 'purchase','po','edit');
   const canEditFull = !isCancelled && !hasGR && hasPerm(user, 'purchase','po','edit');
+  const advEditLock = !isCancelled ? poAdvEditLock(state, po) : null;   // 🆕 ADVL1
   // 🆕 L3: จ่ายเงินแล้ว → lock การแก้ราคา/qty (หลักบัญชี) · แก้ได้ผ่าน CN/DN หรือ void chain
   const canEditPostGr = !isCancelled && hasGR && !hasPaid && hasPerm(user, 'purchase','po','approve');
   const canMemo = !isCancelled && hasPerm(user, 'purchase','po','edit');
@@ -103712,6 +103836,12 @@ function PODetailModal({ po:poProp, state, dispatch, user, onClose, viewOnly }){
         '✅ ', _advInvDone.kind === 'advance' ? 'ตั้งหนี้ล่วงหน้าแล้ว — ' : 'ตั้งหนี้จากใบรับของแล้ว — ', h('b', null, _advInvDone.inv.invNumber || '-'),
         _advInvDone.kind === 'advance' ? ' · จัดการที่ tab INV' : ' · ของที่เหลือบัญชีตั้งหนี้จากใบรับของ (GR) ตามปกติ',
         _advInvDone.kind === 'advance' && _advInvDone.inv.billDiscount && Number(_advInvDone.inv.billDiscount.amount) > 0 ? ' · ส่วนลดตามใบกำกับ ฿' + fmtCur(_advInvDone.inv.billDiscount.amount) : null),   // 🆕 ADVD §11
+      // 🆕 ADVL1: ตั้งหนี้ล่วงหน้าแล้ว + คนที่ปกติแก้ PO ได้ → แถบบอกว่าแก้เองไม่ได้ ต้องให้บัญชีถอยตามลำดับ
+      !ro && advEditLock && (canEditFull || canCancel) && h('div', { className:'bg-red-50 border-2 border-red-300 rounded p-3 text-sm text-red-800', 'data-testid':'po-adv-edit-locked' },
+        '🔒 ', h('b', null, 'แก้ราคา/จำนวน/ยกเลิก PO นี้เองไม่ได้'), ' — บัญชีตั้งหนี้ล่วงหน้าแล้ว (', h('b', null, advEditLock.refs), ' · ', advEditLock.stage, ')',
+        h('div', { className:'mt-1' }, advEditLock.stage === 'หาใบตั้งหนี้ไม่เจอ' ? 'ทำตามนี้:' : 'ต้องแก้ → แจ้งบัญชีให้ย้อนก่อน:'),
+        h('ol', { className:'list-decimal ml-5 text-xs mt-0.5' }, advEditLock.steps.map((x, i) => h('li', { key:i }, x))),
+        h('div', { className:'text-xs mt-1 text-red-700' }, 'เลื่อนวันส่ง/หมายเหตุ ใช้ «✏️ note/due» ได้เลย')),
       !_advInvDone && _advInvWait && h('div', { className:'bg-amber-50 border border-amber-200 rounded p-3 text-sm text-amber-900', 'data-testid':'po-adv-inv-wait' },
         '💰 จ่ายล่วงหน้า — ', h('b', null, '⏳ บัญชียังเปิด INV ล่วงหน้าไม่ได้'), ' · ', _advInvWait),
       global.ERP.poAdvanceInvReady(po) && !_advInvDone && !_advInvWait && h('div', { className:'bg-orange-50 border border-orange-200 rounded p-3 text-sm text-orange-800', 'data-testid':'po-adv-await-inv' },   // AT-F10: เงื่อนไขเดียวกับคิวบัญชี
@@ -103728,10 +103858,10 @@ function PODetailModal({ po:poProp, state, dispatch, user, onClose, viewOnly }){
             'บัญชีเปิด INV ล่วงหน้าได้ (ระบบผูก GR ที่รับแล้วให้เอง กันจ่ายซ้ำ · ต้นทุนล็อตที่รับไปแล้วไม่หักส่วนลดตามใบกำกับ) · ',
             'ถ้าผู้ขายออกใบกำกับแยกตามรอบส่ง ให้บัญชีตั้งหนี้จาก GR แทน (ระบบปิดทางตั้งล่วงหน้าซ้ำเอง)')
       ),
-      po.paymentMode === 'advance' && po.invoiceId && h('div', { className:'bg-green-50 border border-green-200 rounded p-3 text-sm text-green-800' },
+      po.paymentMode === 'advance' && po.invoiceId && h('div', { className:'bg-green-50 border border-green-200 rounded p-3 text-sm text-green-800', 'data-testid':'po-adv-inv-linked' },
         '✅ เปิด INV ล่วงหน้าแล้ว — ',
         h('b', null, h(DocLink, { kind:'pi', id:po.invoiceId, touch:true })),   // 🆕 DOCLINK
-        ' · จัดการที่ tab INV',
+        !ro && advEditLock && (canEditFull || canCancel) ? ' · บัญชีเป็นผู้จัดการใบนี้' : ' · จัดการที่ tab INV',   // 🆕 ADVL1 UAT #7: จัดซื้ออ่าน "จัดการที่ tab INV" แล้วเข้าใจว่าไปแก้เอง
         h('div', { className:'mt-1 text-xs' },
           '🔗 ', h('b', null, 'GR ที่รับเข้าจะผูกกับ INV ใบนี้อัตโนมัติ'),
           ' (ไม่ต้องเปิด INV ใหม่อีก กันจ่ายซ้ำ)'),
@@ -103910,7 +104040,9 @@ function PODetailModal({ po:poProp, state, dispatch, user, onClose, viewOnly }){
         // 🆕 Edit buttons (Tier 1+2+3α)
         // 🆕 RESTORE: ถ้าหน้าต่างแก้ไขของ PO นี้ย่ออยู่ → เด้งขึ้นแทนเปิดซ้ำ (docKey 'po:edit:'+id ใช้ร่วม 3 tier)
         canEditSoft && h(Button, { variant:'secondary', size:'sm', disabled:!!poChgReq, title:poChgWhy || undefined, 'data-testid':'po-edit-soft', onClick:()=>{ if(poChgReq) return alert('⏳ ' + poChgWhy); if(!global.ERP.restoreMinimized('po:edit:'+po.id)) setShowEditSoft(true); } }, isSvcPO ? '✏️ note/due · เลื่อนวันนัด' : '✏️ note/due'),   // 🔧 R27 ป้ายบน PO บริการ
-        canEditFull && h(Button, { variant:'secondary', size:'sm', disabled:!!poChgReq, title:poChgWhy || undefined, 'data-testid':'po-edit-full', onClick:()=>{ if(poChgReq) return alert('⏳ ' + poChgWhy); if(!global.ERP.restoreMinimized('po:edit:'+po.id)) setShowEditFull(true); } }, isSvcPO ? '🔧 แก้เต็ม / เพิ่มงาน' : '🔧 แก้เต็ม'),
+        canEditFull && advEditLock && h('button', { type:'button', className:'text-xs text-gray-500 bg-gray-100 border border-gray-300 rounded px-2 py-1 cursor-not-allowed', 'data-testid':'po-edit-full-locked',
+          title:advEditLock.text, onClick:()=>alert('🔒 ' + advEditLock.text) }, (isSvcPO ? '🔒 แก้เต็ม / เพิ่มงาน' : '🔒 แก้เต็ม') + ' (ตั้งหนี้แล้ว — แจ้งบัญชีย้อน)'),   // 🆕 ADVL1
+        canEditFull && !advEditLock && h(Button, { variant:'secondary', size:'sm', disabled:!!poChgReq, title:poChgWhy || undefined, 'data-testid':'po-edit-full', onClick:()=>{ if(poChgReq) return alert('⏳ ' + poChgWhy); if(!global.ERP.restoreMinimized('po:edit:'+po.id)) setShowEditFull(true); } }, isSvcPO ? '🔧 แก้เต็ม / เพิ่มงาน' : '🔧 แก้เต็ม'),
         // reducer UPDATE_PO_POST_GR (core) แก้ให้ใช้ lineTotal/unitPrice แล้ว → เปิดปุ่มตาม PO_POSTGR_EDIT_ENABLED
         PO_POSTGR_EDIT_ENABLED && canEditPostGr && !po.billDiscount && !po.billDiscount2 && h(Button,   // 🆕 BILL-DISC: PO มีส่วนลดท้ายบิล → ยังไม่รองรับแก้หลังรับ (สัญญา B11 ข้อ 9)
         { variant:'warning', size:'sm', disabled:!!poChgReq, title:poChgWhy || undefined, onClick:()=>{ if(poChgReq) return alert('⏳ ' + poChgWhy); if(!global.ERP.restoreMinimized('po:edit:'+po.id)) setShowEditPostGr(true); } }, '🔧 แก้หลังรับ'),
@@ -103918,7 +104050,7 @@ function PODetailModal({ po:poProp, state, dispatch, user, onClose, viewOnly }){
         canPaymode && pmApqLock && h(global.ERP.ApqPending, { pend:pmApq, state, user, dispatch, variant:'chip', testid:'po-paymode-pending' }),
         canPaymode && !pmApqLock && h(Button, { variant:'secondary', size:'sm', onClick:()=>setShowPaymode(v=>!v), 'data-testid':'po-paymode-btn' }, '💰 เปลี่ยนเงื่อนไขจ่าย'),
         canCancel && poCancelLock && h(global.ERP.ApqPending, { pend:poCancelPend, state, user, dispatch, variant:'chip', testid:'po-cancel-pending' }),
-        canCancel && !poCancelLock && h(Button, { variant:'danger', onClick:cancel, disabled:!!poChgReq, title:poChgWhy || undefined, 'data-testid':'po-cancel' }, '❌ ยกเลิก'),
+        canCancel && !poCancelLock && !advEditLock && h(Button, { variant:'danger', onClick:cancel, disabled:!!poChgReq, title:poChgWhy || undefined, 'data-testid':'po-cancel' }, '❌ ยกเลิก'),
         // 🆕 L2: จ่ายมัดจำ เฉพาะ PO approved/partial ที่ยังไม่มี PI
         // 🆕 HIDE-DEPOSIT H1 (เจ้าของ 2026-10-07): ระบบมัดจำยังลงบัญชีไม่ถูก → ซ่อนทางสร้างใหม่ · เปิดคืน settings.depositFeature === true
         // 🆕 APQ N6 (Q10): PO มีมัดจำที่ยังไม่ยกเลิก → ป้าย "⏳ มัดจำ <เลข> รอบัญชีจ่าย" แทนปุ่ม (reducer ADD_DEPOSIT กันซ้ำอีกชั้น)
@@ -124701,34 +124833,10 @@ function AuditLogTab({ state, dispatch, user }){
 //   คืน { months:{ ym:{ outBase, outVat } }, nSi, nSl, nDisp, nPos } · start/end ว่าง = ทุกช่วง (inDateRange)
 function salesVatByMonth(state, start, end){
   const months = {}, add = (ym, base, vat) => { if(!months[ym]) months[ym] = { outBase:0, outVat:0 }; months[ym].outBase += base; months[ym].outVat += vat; };
-  let nSi = 0, nSl = 0, nDisp = 0, nPos = 0;
-  for(const si of (state.salesInvoices||[])){
-    if(si.voided || !((si.vat||0) > 0) || !inDateRange(si.invDate, start, end)) continue;
-    if(global.ERP.siVatExcluded(si)) continue;   // 🆕 SALES_HISTORY: ใบขายนำเข้า Ecount มี.ค.–ก.ย. ยื่น ภ.พ.30 ใน Ecount แล้ว (ไม่นับซ้ำ)
-    // ฐาน VAT ขาย = ผลรวม ex-VAT ของบรรทัดที่มี VAT จริง (บิลผสม 0%/7% นับเฉพาะส่วน 7%) · fallback subtotal
-    const vbase = (si.lines && si.lines.length) ? si.lines.reduce((t,l) => t + ((Number(l.lineVat)||0) > 0 ? (Number(l.lineEx)||0) : 0), 0) : Number(si.subtotal||0);
-    add((si.invDate||'').slice(0,7), vbase, Number(si.vat)||0); nSi++;
-  }
-  for(const sl of (state.salesLight||[])){
-    if(sl.voided || !((sl.vat||0) > 0) || !inDateRange(sl.date, start, end)) continue;
-    add((sl.date||'').slice(0,7), Number(sl.subtotal)||0, Number(sl.vat)||0); nSl++;   // sales-light = ราคารวม VAT → subtotal คือฐานที่ถอดแล้ว
-  }
-  // VAT ขายจากการจำหน่ายทรัพย์สิน — JE source='asset_disposal' ไม่มีใบกำกับขายคู่ → scan JE
-  for(const je of (state.journalEntries||[])){
-    if(je.status !== 'posted' || je.voided || je.source !== 'asset_disposal' || !inDateRange(je.date, start, end)) continue;
-    const vatLine = (je.lines||[]).find(l => (l.accountCode==='2200' || l.accountId==='2200') && (Number(l.credit)||0) > 0);
-    const outVat = vatLine ? (Number(vatLine.credit)||0) : 0;
-    if(outVat <= 0) continue;
-    add((je.date||'').slice(0,7), Number((outVat/0.07).toFixed(2)), outVat); nDisp++;   // ฐานภาษี = VAT/7%
-  }
-  // VAT ขายจากการนำเข้า POS — vatBase/vatAmt ที่ persist บน posImport
-  for(const pi of (state.posImports||[])){
-    if(pi.status === 'voided' || !inDateRange(pi.importDate, start, end)) continue;
-    const outVat = Number(pi.vatAmt)||0;
-    if(outVat <= 0) continue;
-    add((pi.importDate||'').slice(0,7), Number(pi.vatBase)||Number((outVat/0.07).toFixed(2)), outVat); nPos++;
-  }
-  return { months, nSi, nSl, nDisp, nPos };
+  const C = { si:0, sl:0, disp:0, pos:0 };
+  // 🆕 VBS1: ตัวกรอง/ลำดับ/ตัวเลขย้ายไป core _salesVatEach (ใช้ร่วมกับ vatBranchSplit แยกตามสถานประกอบการ — ยอดรวมไม่มีทางเพี้ยนจากกัน)
+  global.ERP._salesVatEach(state, start, end, (ym, r) => { add(ym, r.base, r.vat); C[r.t]++; });
+  return { months, nSi:C.si, nSl:C.sl, nDisp:C.disp, nPos:C.pos };
 }
 function salesVatForPeriod(state, ym){
   const r = salesVatByMonth(state, ym + '-01', global.ERP.ymEnd(ym)), m = r.months[ym] || { outBase:0, outVat:0 };
@@ -124805,9 +124913,62 @@ function VatFilingModal({ state, dispatch, user, ym0, amendOf, onClose, ack0, ac
     alert('✅ บันทึกยื่น ภ.พ.30 งวด ' + ym + ' แล้ว — งวดภาษีนี้ล็อกแล้ว');
     onClose && onClose();
   };
-  return h(VatFilingForm, { ym, setYm, orig, lockedAlready, legacyOk, legacy, setLegacy, isLegacy, sys, filedDate, setFiledDate, channel, setChannel, refNo, setRefNo,
+  return h(VatFilingForm, { state, ym, setYm, orig, lockedAlready, legacyOk, legacy, setLegacy, isLegacy, sys, filedDate, setFiledDate, channel, setChannel, refNo, setRefNo,
     outStr, setOutStr, outNote, setOutNote, outDiff, inFiledStr, setInFiledStr, carryStr, setCarryStr, refundMode, setRefundMode, ack, setAck, ackAp, setAckAp, apq, apLoss, ackShare, setAckShare, tisGroups, tisUnderOpen,
     p, pend, inVat, payable, dIn, dOut, dPay, lateM, deny, save, onClose });
+}
+// 🆕 VBS1 (เจ้าของ 30 พ.ย.): 📎 แยกตามสถานประกอบการ — บริษัทยื่น ภ.พ.30 รวมทุกสาขา แต่ e-filing ต้องกรอกยอดแยกสาขา (ใบแนบ ภ.พ.30)
+//   แสดงผลเท่านั้น (ไม่มี action/ไม่เขียนข้อมูล) · ยอดรวม = ตัวเลขยื่นรวมเดิม (vatBranchSplit ใช้ตัวกรองเดียวกับ salesVatForPeriod/purchaseVatForPeriod)
+//   ใช้ใน VatFilingModal + 📊 VAT สรุปเดือน (เมื่อเลือกช่วงเต็ม 1 เดือน) · ภาษีซื้อทั้งหมดอยู่ สนญ. (ใบกำกับซื้อออกในนาม สนญ. ทุกใบ)
+function VatBranchSplitBox({ state, ym, outDiff, compact }){
+  const E = global.ERP;
+  const d = useMemo(() => (E.vatBranchSplit && /^\d{4}-\d{2}$/.test(String(ym || ''))) ? E.vatBranchSplit(state, ym) : null, [state, ym]);
+  if(!d) return null;
+  const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100, net = (r) => r2(r.outVat - r.inVat);
+  const netTxt = (x) => x < 0 ? '(' + fmtCur(-x) + ')' : fmtCur(x);
+  const codeTxt = (r) => r.code ? (r.code === '00000' ? '00000' : r.code) : '⚠️ ไม่มีรหัส';
+  const docs = (r) => [r.nSi && r.nSi + ' ใบกำกับขาย', r.nSl && r.nSl + ' ขายสาขา', r.nPos && r.nPos + ' นำเข้า POS', r.nDisp && r.nDisp + ' ขายทรัพย์สิน'].filter(Boolean).join(' · ') || 'ไม่มีเอกสารขาย';
+  const exportRows = () => {
+    const csv = [['งวดภาษี', 'ลำดับ', 'รหัสสาขา', 'ชื่อสาขา', 'ยอดขายที่ต้องเสียภาษี', 'ภาษีขาย', 'ยอดซื้อที่มีสิทธิ์', 'ภาษีซื้อ', 'ภาษีต้องชำระ (ติดลบ = ชำระเกิน)']];
+    d.rows.forEach((r, i) => csv.push([ym, i + 1, _xlText(r.code), r.name, r.outBase.toFixed(2), r.outVat.toFixed(2), r.inBase.toFixed(2), r.inVat.toFixed(2), net(r).toFixed(2)]));
+    const t = d.total;
+    csv.push([ym, '', '', 'รวมทุกสถานประกอบการ (= ยอดยื่นรวม)', t.outBase.toFixed(2), t.outVat.toFixed(2), t.inBase.toFixed(2), t.inVat.toFixed(2), net(t).toFixed(2)]);
+    exportCSV('vat-branch-split-' + ym + '.csv', csv);
+  };
+  const TH = (t, right) => h('th', { className:'px-2 py-1.5 text-xs font-medium whitespace-nowrap ' + (right ? 'text-right' : 'text-left') }, t);
+  const TD = (v, right, extra) => h('td', { className:'px-2 py-1 ' + (right ? 'text-right font-mono tabular-nums whitespace-nowrap' : '') + (extra ? ' ' + extra : '') }, v);
+  const t = d.total;
+  const posNames = d.posMissing.map(x => x.name);
+  return h('div', { className:'border border-teal-200 rounded-lg bg-white text-sm', 'data-testid':'vbs-box', 'data-ym':ym },
+    h('div', { className:'flex items-center justify-between gap-2 flex-wrap px-3 py-2 bg-teal-50 border-b border-teal-200 rounded-t-lg' },
+      h('div', null,
+        h('div', { className:'font-semibold text-teal-900' }, '📎 แยกตามสถานประกอบการ (สำหรับกรอกยื่นรวม) — งวด ' + ym),
+        h('div', { className:'text-xs text-teal-800' }, 'ยื่น ภ.พ.30 รวมฉบับเดียว แต่ e-filing ให้กรอกยอดแยกทีละสาขา — กรอกตามแถวด้านล่าง · ยอดรวมตรงกับยอดยื่นรวม')),
+      h(Button, { variant:'secondary', size:'sm', onClick:exportRows, 'data-testid':'vbs-csv' }, '📥 Export CSV')),
+    h('div', { className:'overflow-x-auto' },
+      h('table', { className:'w-full ' + (compact ? 'text-xs' : 'text-sm'), 'data-testid':'vbs-table' },
+        h('thead', { className:'bg-gray-50 border-b' }, h('tr', null,
+          TH('รหัสสาขา'), TH('ชื่อสาขา'), TH('ยอดขายที่ต้องเสียภาษี', 1), TH('ภาษีขาย', 1), TH('ยอดซื้อที่มีสิทธิ์', 1), TH('ภาษีซื้อ', 1), TH('ภาษีต้องชำระ / (ชำระเกิน)', 1))),
+        h('tbody', { className:'divide-y' },
+          d.rows.map(r => h('tr', { key:r.branchId, 'data-vbs-row':r.branchId, 'data-vbs-code':r.code || '', 'data-vbs-outvat':r.outVat, 'data-vbs-invat':r.inVat, title:docs(r) },
+            TD(h('span', { className:'font-mono whitespace-nowrap' + (r.code ? '' : ' text-amber-700 font-sans text-xs') }, codeTxt(r))),
+            TD(h('span', null, r.name, r.hq && !/สำนักงานใหญ่|สํานักงานใหญ่/.test(String(r.name)) ? h('span', { className:'ml-1 text-[11px] text-gray-500' }, '(สำนักงานใหญ่)') : null)),
+            TD(fmtCur(r.outBase), 1), TD(fmtCur(r.outVat), 1, 'text-green-700'),
+            TD(fmtCur(r.inBase), 1), TD(fmtCur(r.inVat), 1, 'text-blue-700'),
+            TD(netTxt(net(r)), 1, net(r) < 0 ? 'text-purple-700' : '')))),
+        h('tfoot', { className:'bg-teal-50 border-t-2 border-teal-300 font-semibold' }, h('tr', { 'data-testid':'vbs-total', 'data-vbs-outvat':t.outVat, 'data-vbs-invat':t.inVat, 'data-vbs-outbase':t.outBase, 'data-vbs-inbase':t.inBase },
+          h('td', { className:'px-2 py-1.5', colSpan:2 }, 'รวมทุกสถานประกอบการ (= ยอดยื่นรวม)'),
+          TD(fmtCur(t.outBase), 1), TD(fmtCur(t.outVat), 1, 'text-green-700'), TD(fmtCur(t.inBase), 1), TD(fmtCur(t.inVat), 1, 'text-blue-700'),
+          TD(netTxt(net(t)), 1, net(t) < 0 ? 'text-purple-700' : ''))))),
+    h('div', { className:'px-3 py-2 text-xs text-gray-600 space-y-0.5 border-t' },
+      h('div', null, '• ยอดขาย = เฉพาะส่วนที่มี VAT 7% · ภาษีซื้อทั้งหมดอยู่สำนักงานใหญ่ (ใบกำกับซื้อออกในนามสำนักงานใหญ่) · ช่องภาษีต้องชำระรายสาขา ยังไม่หักยอดยกมาจากเดือนก่อน'),
+      d.rows.some(r => !r.code) && h('div', { className:'text-amber-700' }, '• ⚠️ สาขาที่ไม่มีรหัส 5 หลัก — ใส่รหัสสาขาที่ ตั้งค่า → 🏢 องค์กร → 🏢 สาขา ก่อนกรอกยื่น'),
+      d.noBranch.n > 0 && h('div', { 'data-testid':'vbs-nobranch' }, '• เอกสารขาย ' + d.noBranch.n + ' รายการไม่ระบุสาขา → นับรวมที่สำนักงานใหญ่'),
+      d.unknown.n > 0 && h('div', { className:'text-amber-700', 'data-testid':'vbs-unknown' }, '• ⚠️ เอกสารขาย ' + d.unknown.n + ' รายการ (ภาษีขาย ' + fmtCur(d.unknown.vat) + ') อ้างสาขาที่ไม่มีในระบบ (' + d.unknown.ids.join(', ') + ') → นับรวมที่สำนักงานใหญ่ไว้ก่อน — ตรวจเอกสารก่อนยื่น'),
+      outDiff && h('div', { className:'text-amber-700' }, '• ⚠️ ภาษีขายที่กรอกต่างจากระบบ — ตารางนี้เป็นยอดระบบ ปรับยอดสาขาที่ต่างให้ตรงก่อนกรอก'),
+      posNames.length > 0 && h('div', { className:'text-amber-800', 'data-testid':'vbs-pos-note', title:posNames.join(', ') },
+        '• ยอดขายหน้าร้านที่ขายผ่าน POS (FoodStory) ที่ยังไม่ได้นำเข้า ERP ไม่อยู่ในตารางนี้ — ต้องบวกเพิ่มจากระบบ POS ของสาขานั้น (' + posNames.length + ' สาขายังไม่มียอด POS เดือนนี้: '
+          + posNames.slice(0, 4).join(', ') + (posNames.length > 4 ? ' และอีก ' + (posNames.length - 4) + ' สาขา' : '') + ')')));
 }
 function VatFilingForm(v){
   const inp = 'border rounded px-2 py-1 text-sm w-full', lab = 'text-xs text-gray-600 mb-0.5 block', row = (label, el) => h('label', { className:'block' }, h('span', { className:lab }, label), el);
@@ -124865,6 +125026,7 @@ function VatFilingForm(v){
         const tot = Math.round(lw.reduce((a, x) => a + x.vat, 0) * 100) / 100;
         return h('div', { className:'text-xs text-red-800 bg-red-50 border border-red-300 rounded p-2 font-semibold', 'data-testid':'vf-apq-loss', 'data-vf-loss':tot },
           '🔴 ยื่นได้ แต่จะเสียสิทธิ์ VAT ' + fmtCur(tot) + ' — ใบ ' + lw.map(x => (x.inv.invNumber || x.inv.id) + ' (' + fmtCur(x.vat) + ')').join(', ') + ' รอเคลมคืนเข้างวดสุดท้ายของสิทธิ์ (ม.82/3) · ถ้ายื่นก่อน GM/เจ้าของอนุมัติ ใบนี้เคลมไม่ได้อีก'); })(),
+      h(VatBranchSplitBox, { state:v.state, ym:v.ym, outDiff:v.outDiff, compact:true }),   // 🆕 VBS1: ยอดแยกสถานประกอบการสำหรับกรอกยื่นรวม (อ้างอิง · ไม่กระทบยอดที่บันทึก)
       v.deny && h('div', { className:'text-xs text-red-700 bg-red-50 rounded p-2' }, '⛔ ' + v.deny),
       h('div', { className:'text-xs text-gray-500' }, 'กดบันทึกแล้ว: ล็อกงวดภาษีเดือนนี้ (บัญชีทั่วไปยังเปิดตามปกติ) · จดรายการที่เคลมไว้ถาวร · แก้ภายหลังต้องขอปลดล็อก (GM/เจ้าของอนุมัติ)'),
       h('div', { className:'flex justify-end gap-2' },
@@ -125713,6 +125875,7 @@ function VATReport({ state, dispatch, user }){
     months[ym].outBase += sv.months[ym].outBase; months[ym].outVat += sv.months[ym].outVat;
   }
   const dispCount = sv.nDisp, posVatCount = sv.nPos;
+  const _vbsYm = (String(dr.startDate || '').slice(8, 10) === '01' && global.ERP.ymEnd(ymOf(dr.startDate)) === dr.endDate) ? ymOf(dr.startDate) : '';   // 🆕 VBS1: ดูเต็มเดือน
   // 🆕 FIX: RTV ที่ถูกหักยอดตอนเปิดบิล (โหมด "หักยอด") ทำให้ PI ออกด้วยยอดสุทธิอยู่แล้ว
   //    ถ้าเอา memo ของ RTV ใบนั้นมาหักในรายงานภาษีซื้ออีก = หักซ้ำ -> ยื่นภาษีซื้อขาด
   const _memoNettedInInv = (m) => global.ERP.supMemoNettedInInv(state, m);   // 🆕 VAT-CLAIM V1: ย้ายไป core (purchaseVatForPeriod ใช้ตัวเดียวกัน)
@@ -125813,6 +125976,9 @@ function VATReport({ state, dispatch, user }){
         )
       )
     ),
+    // 🆕 VBS1: ช่วงเต็ม 1 เดือน → 📎 แยกตามสถานประกอบการ (สำหรับกรอกยื่นรวม) · ช่วงอื่น = บอกวิธีเปิด
+    _vbsYm ? h('div', { className:'mt-3' }, h(VatBranchSplitBox, { state, ym:_vbsYm }))
+      : h('div', { className:'mt-2 text-xs text-gray-500', 'data-testid':'vbs-hint' }, '📎 ยอดแยกตามสถานประกอบการ (สำหรับกรอกยื่นรวม) — เลือกช่วงวันที่ให้เป็นเดือนเดียว (วันที่ 1 ถึงสิ้นเดือน) แล้วตารางจะขึ้นที่นี่'),
     h(VatFilingHistory, { state, dispatch, user, onAmend:(ym, id) => setFiling({ ym, amendOf:id }) }),
     filing && canFile && h(VatFilingModal, { key:(filing.amendOf || '') + filing.ym, state, dispatch, user, ym0:filing.ym, amendOf:filing.amendOf, ack0:filing.ack, ackAp0:filing.ackAp, onClose:() => setFiling(null) }),
     pf && dispatch && user && h(VatPreFileModal, { key:pf.ym, state, dispatch, user, ym0:pf.ym, onClose:() => setPf(null),
@@ -128120,7 +128286,7 @@ function WHTReport({ state, dispatch, user }){
   //   หน้าที่หัก ณ ที่จ่าย เกิดเมื่อจ่ายเงิน → วันหัก = วันออกใบรับรอง (cert.certDate) → วันจ่ายแรก → invDate (fallback)
   //   🆕 WHT-DRAFT §3: กฎวันที่อยู่ที่ helper กลาง E.whtDateInfo (จ่ายจริงแรก → certDate → ยังไม่จ่าย = วันนัดจ่าย/ครบกำหนด)
   // Flatten: each WHT line → one row (for INVs with multi-line WHT)
-  const rows = useMemo(() => {
+  const allRows = useMemo(() => {   // 🆕 WHTS1: ทุกช่วงวัน (ช่องค้นหานับแถวนอกช่วงได้) → rows = กรองช่วงวันด้านล่าง
     const result = [];
     const _gdi = new Map();   // 🆕 WHT_GROUP UAT S1: cache whtGroupDateInfo ต่อ groupId (ชุด 59 ใบ = สแกน PV ครั้งเดียว ไม่ใช่ 59 ครั้ง)
     const invs = (state.invoices||[])
@@ -128152,7 +128318,6 @@ function WHTReport({ state, dispatch, user }){
         //   🆕 WHT-DRAFT: ยังไม่จ่าย → วันนัดจ่าย (ร่าง) · pending = กฎเดิม (!จ่ายจริง && !certDate) → ยอดยื่นไม่เปลี่ยน
         const wi = global.ERP.whtDateInfo(state, i, cert || null, _gdi);   // UAT S1: คิดวันที่ชุดครั้งเดียวต่อ groupId
         const whtDate = wi.date || i.invDate;
-        if(!inDateRange(whtDate, dr.startDate, dr.endDate)) return;
         const pending = wi.pending, whtKind = wi.kind;   // ยังไม่จ่ายจริง+ไม่มีวันบนใบรับรอง (ยังไม่ถึงกำหนดยื่น)
         // 🆕 WHT-MERGE M3: ใบสมาชิกของ 50 ทวิ รวม → แสดงเลขใบรวม (ยอด/บรรทัดเท่าเดิม · เลขเดิมเก็บไว้ที่ origCertNumber)
         const mergedInto = (cert && cert.mergedInto && cert.mergedInto.payId) ? cert.mergedInto : null;
@@ -128185,7 +128350,8 @@ function WHTReport({ state, dispatch, user }){
       });
     }
     return result.sort((a,b) => (b.whtDate||'').localeCompare(a.whtDate||''));
-  }, [state.invoices, state.suppliers, state.payments, dr.startDate, dr.endDate]);
+  }, [state.invoices, state.suppliers, state.payments]);
+  const rows = useMemo(() => allRows.filter(r => inDateRange(r.whtDate, dr.startDate, dr.endDate)), [allRows, dr.startDate, dr.endDate]);
   // 🆕 WHT_GROUP S3 (D8): toggle "รวมแถวตามใบ 50 ทวิ" — บิลในชุดยุบเหลือแถวเดียวต่อใบ (ฐาน/WHT รวม) · ปิด = เหมือนเดิมทุกอย่าง
   const viewRows = useMemo(() => {
     if(!groupView) return rows;
@@ -128199,7 +128365,48 @@ function WHTReport({ state, dispatch, user }){
     }
     return out;
   }, [rows, groupView]);
-  const pg = usePaged(viewRows, 50);
+  // 🆕 WHTS1 (เจ้าของ 30 พ.ย.): ช่องค้นหา — ชื่อบริษัท / เลขผู้เสียภาษี / เลขใบกำกับ-ใบแจ้งหนี้ / เลข 50 ทวิ / เลขใบสำคัญจ่าย (PV)
+  //   กรองเฉพาะตารางที่เห็น · ยอดสรุป/CSV ยื่น ภ.ง.ด. คงเต็มช่วงวันที่ (กันยื่นขาด) · ค้นในช่วงวันที่ที่เลือก
+  const [whtQ, setWhtQ] = useState('');
+  const pvByInv = useMemo(() => {
+    const m = new Map();
+    for(const p of (state.payments || [])){
+      if(!p || p.voided || !p.pvNumber) continue;
+      if(['cancelled', 'rejected'].includes(p.status) || p.approvalStatus === 'rejected') continue;   // UAT: คำขอจ่ายที่ถูกยกเลิก/ปฏิเสธ ไม่นับ
+      const ids = new Set([p.invId, p.invoiceId].concat(p.invoiceIds || [], (p.allocations || []).map(x => x && x.invoiceId)).filter(Boolean));
+      for(const id of ids){ if(!m.has(id)) m.set(id, []); m.get(id).push(p.pvNumber); }
+    }
+    return m;
+  }, [state.payments]);
+  // ไม่สนตัวพิมพ์/ช่องว่าง/-/./ · จํา(นิคหิต+า) = จำ · ชื่อเต็ม/ย่อ (บจก. ↔ บริษัท … จำกัด) + รหัสผู้ขาย ผ่าน partySearchText ตัวเดียวกับช่องเลือกผู้ขาย
+  const _wqn = (v) => String(v == null ? '' : v).replace(/ํ([่-๋]?)า/g, '$1ำ').replace(/ํ/g, '').toLowerCase().replace(/[\s\-\/.]/g, '');
+  const _wTerms = useMemo(() => String(whtQ || '').trim().split(/\s+/).map(_wqn).filter(Boolean), [whtQ]);
+  const _wMatch = (r) => {
+    const invs = r.groupRow ? r.groupInvs : [r.inv];
+    const PS = global.ERP.partySearchText;
+    const hay = [r.pp && r.pp.supName, r.pp && r.pp.taxId, r.sup && r.sup.name, r.sup && r.sup.taxId, r.certNumber, r.origCertNumber,
+      PS && r.sup ? PS(r.sup) : '', PS && r.pp && r.pp.supName ? PS({ name:r.pp.supName, taxId:r.pp.taxId }) : ''];
+    for(const i of invs){
+      hay.push(i.invNumber, i.supInvNumber, i.supTaxInvNumber, i.supplierNameFreeform, global.ERP.invTaxInvNumbers ? global.ERP.invTaxInvNumbers(i) : '');
+      for(const pv of (pvByInv.get(i.id) || [])) hay.push(pv);
+    }
+    const all = hay.map(_wqn).join('|');
+    return _wTerms.every(t => all.includes(t));
+  };
+  const shownRows = useMemo(() => _wTerms.length ? viewRows.filter(_wMatch) : viewRows, [viewRows, _wTerms, pvByInv]);
+  // UAT ข้อ 1: แถวที่ตรงคำค้นแต่อยู่นอกช่วงวันที่ (รวมวันนัดจ่ายในอนาคต — ปุ่ม "ทั้งหมด" ไปถึงแค่วันนี้)
+  const outMatch = useMemo(() => {
+    if(!_wTerms.length) return null;
+    const hit = allRows.filter(r => !inDateRange(r.whtDate, dr.startDate, dr.endDate) && _wMatch(r));
+    if(!hit.length) return null;
+    const ds = hit.map(r => r.whtDate || '').filter(Boolean).sort();
+    return { n:hit.length, from:ds[0], to:ds[ds.length - 1] };
+  }, [allRows, _wTerms, pvByInv, dr.startDate, dr.endDate]);
+  const showOut = () => { if(!outMatch) return;
+    const a = [dr.startDate, outMatch.from].filter(Boolean).sort()[0], b = [dr.endDate, outMatch.to].filter(Boolean).sort().slice(-1)[0];
+    dr.setStartDate(a); dr.setEndDate(b); };
+  const pg = usePaged(shownRows, 50);
+  const _shownFiling = shownRows.reduce((a, r) => r.pending ? { ...a, pend:a.pend + r.whtAmount } : { ...a, base:a.base + r.base, wht:a.wht + r.whtAmount }, { base:0, wht:0, pend:0 });   // WHTS1: แถวรวมท้ายตารางตามผลค้นหา
 
   // 🆕 A7: "ยอดสำหรับยื่น" นับเฉพาะแถวที่หักจริงแล้ว (จ่าย/มีใบรับรอง) — pending (ยังไม่จ่าย) ยังไม่มีภาระนำส่ง กันยื่นเกิน/ซ้ำ
   const filingRows = rows.filter(r => !r.pending);
@@ -128275,9 +128482,25 @@ function WHTReport({ state, dispatch, user }){
         h('button', { onClick:doExport, className:'px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded text-sm font-medium' },
           '📥 Export CSV'))
     ),
-    whtSets.length > 0 && h(WhtGroupStrip, { state, dispatch, user, sets:whtSets, onPay:(ids) => setGrpPay(ids) }),
+    (() => {   // WHTS1 UAT ข้อ 6: ระหว่างค้น แถบชุดแสดงเฉพาะชุดที่มีในผลค้น
+      const sets = _wTerms.length ? whtSets.filter(x => shownRows.some(r => r.groupId === x.gid)) : whtSets;
+      return sets.length > 0 && h(WhtGroupStrip, { state, dispatch, user, sets, onPay:(ids) => setGrpPay(ids) });
+    })(),
+    // 🆕 WHTS1: ช่องค้นหา
+    h('div', { className:'flex flex-wrap items-center gap-2 mb-2' },
+      h('input', { value:whtQ, onChange:e => setWhtQ(e.target.value), 'data-testid':'wht-search',
+        placeholder:'🔍 ค้นหา ชื่อบริษัท / เลขผู้เสียภาษี / เลขใบกำกับ-ใบแจ้งหนี้ / เลข 50 ทวิ / เลขใบสำคัญจ่าย (PV)',
+        className:'px-2 py-1.5 border rounded text-sm flex-1 min-w-[260px]' }),
+      whtQ && h('button', { onClick:() => setWhtQ(''), className:'px-2 py-1 text-xs border rounded hover:bg-gray-50', 'data-testid':'wht-search-clear' }, '✕ ล้าง'),
+      whtQ && h('span', { className:'text-xs text-gray-600', 'data-testid':'wht-search-count' },
+        'พบ ', h('b', null, shownRows.length), ' จาก ', viewRows.length, ' แถวในช่วงวันที่นี้ · ยอดสรุปด้านบน/CSV ยังเป็นยอดทั้งช่วง'),
+      outMatch && h('button', { onClick:showOut, 'data-testid':'wht-search-out', className:'px-2 py-1 text-xs rounded border border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100' },
+        '📅 พบอีก ' + outMatch.n + ' แถวนอกช่วงวันที่ (' + fmtDate(outMatch.from) + (outMatch.to !== outMatch.from ? ' – ' + fmtDate(outMatch.to) : '') + ') → แสดง')),
 
-    rows.length === 0
+    rows.length > 0 && shownRows.length === 0
+      ? h('div', { className:'bg-white rounded-lg shadow p-8 text-center text-gray-500', 'data-testid':'wht-search-empty' },
+          'ไม่พบรายการที่ตรงกับ "' + whtQ + '" ในช่วงวันที่นี้' + (outMatch ? ' — มีนอกช่วง กดปุ่ม 📅 ด้านบน' : ' และไม่มีในช่วงวันอื่นด้วย'))
+    : rows.length === 0
       ? h('div', { className:'bg-white rounded-lg shadow p-8 text-center text-gray-500' },
           'ไม่มี WHT ในช่วงนี้')
       : h('div', { className:'bg-white rounded-lg shadow overflow-hidden' },
@@ -128304,7 +128527,7 @@ function WHTReport({ state, dispatch, user }){
                   const idx = pg.from - 1 + _i;   // ลำดับจริงในชุดเต็ม (กันเลขแถว/การจับกลุ่มเพี้ยน)
                   const formTag = `ภ.ง.ด.${r.form}`;
                   // grouping: continued = บรรทัดเดียวกับก่อนหน้า (ถ้า cert เดียวกัน)
-                  const prev = viewRows[idx-1];   // WHT_GROUP S3: ตาม toggle
+                  const prev = shownRows[idx-1];   // WHT_GROUP S3: ตาม toggle · WHTS1: ตามผลค้นหา
                   const sameInv = prev && prev.inv.id === r.inv.id;
                   const sameCert = prev && prev.certNumber === r.certNumber;
                   // 🆕 แถวแรกของแต่ละหน้าต้องแสดงข้อมูลเต็ม ไม่ใช่ '↳ ต่อจากแถวก่อน' (แถวนั้นอยู่คนละหน้า)
@@ -128382,16 +128605,17 @@ function WHTReport({ state, dispatch, user }){
                         h(global.ERP.WhtCertPayeeEditBtn, { state, dispatch, user, inv: r.inv, testid: 'whtr-wcpe', cert: global.ERP.whtLegacyCert(r.inv, state) }))));
                 }),
                 h('tr', { className:'bg-gray-100 font-bold' },
-                  h('td', { colSpan:7, className:'px-2 py-2 text-right' }, 'รวม:'),
-                  h('td', { className:'px-2 py-2 text-right font-mono' }, fmtCur(totalBase)),
+                  h('td', { colSpan:7, className:'px-2 py-2 text-right' }, whtQ.trim() ? 'รวมเฉพาะที่ค้นเจอ (จ่ายแล้ว):' : 'รวม:'),
+                  h('td', { className:'px-2 py-2 text-right font-mono' }, fmtCur(whtQ.trim() ? _shownFiling.base : totalBase)),
                   h('td'),
-                  h('td', { className:'px-2 py-2 text-right text-pink-800 font-mono' }, fmtCur(totalWHT)),
+                  h('td', { className:'px-2 py-2 text-right text-pink-800 font-mono', 'data-testid':'wht-foot-total' }, fmtCur(whtQ.trim() ? _shownFiling.wht : totalWHT),
+                    whtQ.trim() && _shownFiling.pend > 0 && h('div', { className:'text-[10px] text-amber-700 font-sans', 'data-testid':'wht-foot-pend' }, '+ ยังไม่จ่าย ' + fmtCur(_shownFiling.pend) + ' (ไม่นับยื่น)')),
                   h('td', { colSpan:2 }),
                 )
               )
             )
           ),
-          h(Pager, { pg, label:'บรรทัด WHT' })
+          h(Pager, { pg, label: whtQ.trim() ? 'บรรทัด WHT ที่ค้นเจอ' : 'บรรทัด WHT' })
         ),
     tx.modal,
     showGroupNew && E.MODULES.purchase?.WhtGroupIssueModal && h(E.MODULES.purchase.WhtGroupIssueModal, { state, dispatch, user, onClose:() => setShowGroupNew(false) }),
