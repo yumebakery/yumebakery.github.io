@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Sweet Factory ERP v2</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet"><script src="https://cdn.tailwindcss.com"></script><script crossorigin src="https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.production.min.js"></script><script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.production.min.js"></script><script>window.__SB_CONFIG__={url:'https://cdijkaaaswaoyboktbwk.supabase.co',anonKey:'sb_publishable_A9wUjujOnBmW-EbPPM-kyw_rDwzLf0_',cloudOnly:true};</script><script defer crossorigin src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script><script>window.__ERP_BUILD_ID__="bf3c1625534d";window.__ERP_BUILT_AT__="2026-12-02T09:59:43";</script>
+<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Sweet Factory ERP v2</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet"><script src="https://cdn.tailwindcss.com"></script><script crossorigin src="https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.production.min.js"></script><script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.production.min.js"></script><script>window.__SB_CONFIG__={url:'https://cdijkaaaswaoyboktbwk.supabase.co',anonKey:'sb_publishable_A9wUjujOnBmW-EbPPM-kyw_rDwzLf0_',cloudOnly:true};</script><script defer crossorigin src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script><script>window.__ERP_BUILD_ID__="f23005175802";window.__ERP_BUILT_AT__="2026-12-10T20:53:31";</script>
 </head><body class="bg-slate-50"><div id="root">กำลังโหลด...</div>
 
 <!--src/00-core.js--><script>
@@ -12370,8 +12370,12 @@ function planInvPriceAdjust(state, opts){
     if(L.some(f => (Number(f.remaining) || 0) < -0.0001) || R > baseQty + 0.001){ push(nm + ' (' + gn + '): จำนวนคงเหลือในล็อตไม่ตรงกับใบรับของ — ตรวจล็อตก่อน'); continue; }
     for(const f of L){
       const rem = Number(f.remaining) || 0, c0 = Number(f.unitCost) || 0;
-      dInv += rem * (c1 - c0);
-      out.costPlan.push({ layerId:f.id, grId:g.id, lineIdx:idx, itemId:l.itemId, from:c0, to:c1, remaining:rem });
+      // 🧮 CRF2 §5.3: ล็อตที่แก้ต้นทุนจากหน่วยฐานผิดแล้ว — baseQty ของ GR เก่ายังเป็น "ลัง" (c1 = ต่อลัง) → × k (ต่อหน่วยฐานใหม่) · ส่วนต่างที่เหลือลง dVar เหมือนเดิม
+      const _k = f.costRebaseK != null ? Number(f.costRebaseK) : (f.costRebaseId ? (Number((((S.items || []).find(x => x && x.id === f.itemId) || {}).costRebase || {}).factor) || 1) : 1);
+      const k = _k > 0 && isFinite(_k) ? _k : 1, to = c1 * k;
+      dInv += rem * (to - c0);
+      out.costPlan.push({ layerId:f.id, grId:g.id, lineIdx:idx, itemId:l.itemId, from:c0, to, remaining:rem, ...(k !== 1 ? { k } : {}) });
+      if(k !== 1 && !out.notes.includes(nm + ': ล็อตแก้หน่วยฐานแล้ว ×' + k)) out.notes.push(nm + ': ล็อตแก้หน่วยฐานแล้ว ×' + k);
     }
     dInv = _pvR2(dInv);
     }   // จบ if(!_cap) — C2
@@ -13428,6 +13432,16 @@ function _planSiEdit2(s, si, P, out){
   { const cl = new Set((si.lines || []).filter(l => l && l.chargeClearedId).map(l => l.itemId));
     const hit = stockItems.filter(id => cl.has(id));
     if(hit.length){ blocks.push('ล้างล็อตแล้ว — ใช้ใบลดหนี้/JE ปรับปรุง (' + hit.map(id => ((s.items || []).find(x => x && x.id === id) || {}).name || id).join(', ') + ')'); return out; } }
+  // 🧮 CRF2 review รอบ 2 (should_fix 3): บรรทัดที่มีตราแก้ต้นทุน (l.crf) → ห้ามเปลี่ยนจำนวน/ของ (คืนล็อต @cogs เดิม = ต้นทุนเกินกลับเข้าสต๊อก) · แก้ราคา/ข้อความได้
+  { const cr = stockItems.length && E.crfSalesStamp ? E.crfSalesStamp(si, stockItems) : null; if(cr){ blocks.push(cr); return out; } }
+  // 🧮 CRF2 verify รอบ 3 (should_fix 1): จำนวนรวมเท่าเดิมแต่สลับ/รวม/แยกบรรทัดของสินค้าที่มีตรา → _siEditStock2 สร้างบรรทัดใหม่ (ตราหาย → ยกเลิกทีหลังคืน @cogs เดิม)
+  //   → บรรทัดของสินค้าที่มีตราต้องเหมือนเดิมทุกบรรทัด (สินค้า/จำนวน/หน่วย ตามลำดับ) ไม่งั้นห้าม
+  { const stamped = Array.from(new Set((si.lines || []).filter(l => l && l.crf && l.itemId).map(l => l.itemId)));
+    if(stamped.length && E.crfSalesStamp){
+      const sig = (ls, id) => (ls || []).filter(l => l && l.itemId === id && l.lineKind !== 'kit_child').map(l => String(Math.round((Number(l.qty) || 0) * 1e6) / 1e6)).join('|');   // จำนวนต่อบรรทัดตามลำดับ (หน่วยเปลี่ยน = ยอดฐานเปลี่ยน → ด่านบนจับแล้ว)
+      const moved = stamped.filter(id => sig(si.lines, id) !== sig(n.lines, id));
+      if(moved.length){ const cr = E.crfSalesStamp(si, moved); if(cr){ blocks.push(cr); return out; } }
+    } }
   // 🆕 verify 2 (P3): ราคาต่อหน่วย/ส่วนลดของบรรทัดเดิม (srcLineNo+itemId ตรง ไม่ใช่ลูกในชุด) เปลี่ยน แต่ยอดรวมเท่าเดิม
   //   ระดับยังเป็น text/goods ตาม E1 (แตกชุด A2 = บรรทัดใหม่ ไม่นับ) แต่เตือนในพรีวิว + ขึ้นงานค้างให้ผู้จัดการตรวจ (siEditGoodsReview)
   out.priceChanged = [];
@@ -15853,20 +15867,105 @@ function costRebaseEvidence(state, itemId){
   }
   return ev;
 }
-// แผน: { ok, deny, factor, proposedFactor, evidence, lots[], records[], transit[], jes[], untraceable[], excluded[], items[], totals, sig }
-//   opts.factor = ตัวคูณที่ผู้ใช้แก้เอง (ไม่ใส่ = ค่าที่เสนอจาก GR)
+// ==================== 🧮 CRF2 (CRF2_CONTRACT · เจ้าของ 10 ธ.ค. "แก้ต้นทุน S500 เลย"): แบ่งรอบ · ทำต่อได้ · ตรา runId ทุกชิ้น ====================
+//   1 รอบ = 1 dispatch COST_REBASE_FIX ที่ diff ≤ 400 ops / 1.5 MB (นับแบบ _dChunks ใน 00-supabase) → ไม่มี "ลงครึ่งก้อน"
+//   หน่วยงาน (unit) = ชุดใบที่ต้องลงพร้อมกัน · ใบงานแก้ item.costRebaseRun · "แก้แล้ว" (item.costRebase) ตั้งเฉพาะรอบสุดท้าย
+//   แผนคิดจาก "มุมมองก่อนแก้" (_crfView: คืนค่าเดิมจากตรา …From ของ run เดียวกัน) → แผนเต็มเหมือนเดิมทุกรอบ ต่างแค่หน่วยไหนเสร็จ
+const CRF_BATCH_OPS = 400, CRF_BATCH_BYTES = 1500000, CRF_UNIT_MAX_OPS = 900, CRF_UNIT_MAX_BYTES = 2500000;
+const _crfSzMemo = typeof WeakMap === 'function' ? new WeakMap() : null;
+function _crfJson(doc){ try { const j = JSON.stringify(doc); return j == null ? '' : j; } catch(e){ return null; } }
+// ไบต์ต่อใบ = สูตรเดียวกับ _dChunks (64 + JSON ของใบ) · ops = 1 ใบ
+function crfDocCost(c, doc){ const j = _crfJson(doc); return { ops:1, bytes:64 + (j == null ? 1024 : j.length) }; }
+function _crfSzOf(doc){
+  if(!doc || typeof doc !== 'object') return 64;
+  if(_crfSzMemo){ const v = _crfSzMemo.get(doc); if(v != null) return v; }
+  const b = crfDocCost('', doc).bytes;
+  if(_crfSzMemo) _crfSzMemo.set(doc, b);
+  return b;
+}
+// CRF2 review S4: แถว "ตามไม่ได้" แบบย่อ (เก็บใน run รอบ 1 + al_crf_ ตอนจบ) · key กันซ้ำตอนรวม
+function crfUntRow(x){ x = x || {}; return { ref:x.ref || '', itemId:x.itemId || null, reason:x.reason || '', ...(x.movementId ? { movementId:x.movementId } : {}), ...(x.layerId ? { layerId:x.layerId } : {}), ...(x.fixed ? { fixed:true } : {}) }; }
+function crfUntKey(x){ x = x || {}; return [x.ref || '', x.reason || '', x.layerId || '', x.movementId || ''].join('\u0001'); }
+const _crfWKey = (w) => String((w && w.deviceId) || '') + '|' + String(w && w.id);
+const _crfIsNeg = (L) => !!L && (L.isNegative || L.lot === 'NEG');
+// มุมมองก่อนแก้ของ run (เฉพาะตรา run.id เดียวกัน) + ชุด id ที่แก้ไปแล้ว (done)
+function _crfView(S, itemId, run){
+  const id = run.id;
+  const done = { lots:new Set(), neg:new Set(), w:new Set(), o:new Set(), mi:new Set(), to:new Set(), mv:new Set() };
+  const mapIf = (arr, fn) => { if(!Array.isArray(arr)) return arr; let ch = false; const out = arr.map(x => { const y = fn(x); if(y !== x) ch = true; return y; }); return ch ? out : arr; };
+  const V = { ...S };
+  V.items = mapIf(S.items, i => { if(!i || i.id !== itemId) return i; const n = { ...i }; delete n.costRebaseRun; delete n.costRebase;
+    if(run.costPriceFrom !== undefined) n.costPrice = run.costPriceFrom; return n; });
+  V.fifoLayers = mapIf(S.fifoLayers, l => {
+    if(!l) return l;
+    const a = l.costRebaseId === id, b = l.costRebaseNegId === id || (a && l.crfNeg === id);
+    if(!a && !b) return l;
+    const n = { ...l };
+    if(a){ done.lots.add(l.id); n.unitCost = l.costRebaseFrom; if(l.totalCost != null) n.totalCost = _crfN(l.qty) * _crfN(l.costRebaseFrom);
+      delete n.costRebaseId; delete n.costRebaseFrom; delete n.costRebaseK; }
+    if(b){ if(l.costRebaseNegId === id) done.neg.add(l.id);
+      if('negPriceDiffFrom' in l) n.negPriceDiff = l.negPriceDiffFrom; if('negNetCostFrom' in l) n.negNetCost = l.negNetCostFrom;
+      delete n.negPriceDiffFrom; delete n.negNetCostFrom; delete n.crfNeg; delete n.costRebaseNegId; }
+    return n; });
+  V.weighLogs = mapIf(S.weighLogs, w => { const cr = w && w.stock && w.stock.costRebase; if(!cr || cr.id !== id) return w;
+    done.w.add(_crfWKey(w)); const st = { ...w.stock }; delete st.costRebase; return { ...w, stock:st }; });
+  V.movements = mapIf(S.movements, m => { if(!m || !m.crf || m.crf.id !== id) return m; done.mv.add(m.id); const n = { ...m }; delete n.crf; return n; });
+  V.materialIssues = mapIf(S.materialIssues, mi => {
+    if(!mi || !mi.crf || mi.crf.id !== id) return mi;
+    done.mi.add(mi.id);
+    const n = { ...mi, items:(mi.items || []).map(l => { if(!l || !l.crfFrom) return l; const F = l.crfFrom;
+      const m = { ...l, unitCost:F.unitCost, cost:F.cost, lots:(l.lots || []).map((b, j) => b && F.lots && F.lots[j] != null ? { ...b, unitCost:F.lots[j] } : b) };
+      if('lineCost' in F) m.lineCost = F.lineCost; else delete m.lineCost;
+      delete m.crfFrom; return m; }) };
+    if(mi.crf.from && 'totalCost' in mi.crf.from) n.totalCost = mi.crf.from.totalCost;
+    delete n.crf; return n; });
+  V.transferOrders = mapIf(S.transferOrders, to => {
+    if(!to || !(to.lines || []).some(tl => tl && tl.crf && tl.crf.id === id)) return to;
+    return { ...to, lines:to.lines.map((tl, li) => { if(!tl || !tl.crf || tl.crf.id !== id) return tl;
+      done.to.add(to.id + '#' + li);
+      const F = tl.crf.from || {}, n = { ...tl, unitCost:F.unitCost };
+      if(tl.breakdown) n.breakdown = tl.breakdown.map((b, bi) => b && F.bd && F.bd[bi] != null ? { ...b, unitCost:F.bd[bi], ...(b.subtotal != null ? { subtotal:_crfN(b.qty) * _crfN(F.bd[bi]) } : {}) } : b);
+      delete n.crf; return n; }) }; });
+  V.productionOrders = mapIf(S.productionOrders, o => {
+    if(!o || !o.crf || o.crf.id !== id) return o;
+    done.o.add(o.id);
+    const n = { ...o }, fr = o.crf.from || {};
+    if(o.consumptions) n.consumptions = o.consumptions.map(c => !c || !(c.lines || []).some(l => l && l.crfFrom) ? c : { ...c, lines:c.lines.map(l => { if(!l || !l.crfFrom) return l;
+      const F = l.crfFrom, m = { ...l, cost:F.cost, parts:(l.parts || []).map((p, i) => p && F.parts && F.parts[i] != null ? { ...p, unitCost:F.parts[i] } : p) }; delete m.crfFrom; return m; }) });
+    if(o.actualMaterialLots) n.actualMaterialLots = o.actualMaterialLots.map(x => { if(!x || !x.crfFrom) return x; const m = { ...x, unitCost:x.crfFrom.uc };
+      if('sub' in x.crfFrom) m.subtotal = x.crfFrom.sub; delete m.crfFrom; return m; });
+    if(o.fgReceipts) n.fgReceipts = o.fgReceipts.map(x => { if(!x || !('crfFrom' in x)) return x; const m = { ...x, unitCost:x.crfFrom }; delete m.crfFrom; return m; });
+    if(o.actualFgCosts) n.actualFgCosts = o.actualFgCosts.map(x => { if(!x || !('crfFrom' in x)) return x; const m = { ...x, unitCost:x.crfFrom }; delete m.crfFrom; return m; });
+    if('actualMaterialCost' in fr) n.actualMaterialCost = fr.actualMaterialCost;
+    if('actualCostAllocated' in fr) n.actualCostAllocated = fr.actualCostAllocated;
+    n.__crf = o.crf; delete n.crf;
+    return n; });
+  return { V, done };
+}
+// แผน: { ok, deny, factor, proposedFactor, evidence, lots[], records[], transit[], jes[], untraceable[], excluded[], items[], totals, sig,
+//        mode:'new'|'resume', run, runId, orders[], issues[], negnet[], units[] (ค้าง), unitsTotal, unitsDone, batchesDone, batchesLeft, next:{ batch, keys, ops, bytes, final, sig } }
+//   opts.factor = ตัวคูณที่ผู้ใช้แก้เอง (ไม่ใส่ = ค่าที่เสนอจาก GR · run ค้าง = ตัวคูณของ run เสมอ) · opts.runId = id ของงานแก้ (ตัวอย่าง = crf_preview) · opts.jeIds = JE ที่ติ๊ก (รอบ 1)
 function costRebasePlan(state, itemId, opts){
   opts = opts || {};
-  const S = state || {};
+  const S0 = state || {};
+  const it0 = (S0.items || []).find(x => x && x.id === itemId);
+  const P = { itemId, ok:false, deny:null, evidence:[], proposedFactor:null, factor:null, lots:[], records:[], transit:[], jes:[], untraceable:[], excluded:[], blockers:[], factorWarn:[], needAck:false, items:[], totals:{ before:0, after:0 }, sig:'',
+    mode:'new', run:null, runId:null, orders:[], issues:[], negnet:[], units:[], unitsTotal:0, unitsDone:0, batchesDone:0, batchesLeft:0, next:null };
+  if(!it0){ P.deny = 'ไม่พบสินค้า'; return P; }
+  const cr0 = it0.costRebaseRun;
+  if((it0.costRebase && it0.costRebase.id) || (cr0 && cr0.status === 'done')){ P.deny = 'สินค้านี้แก้ต้นทุนจากหน่วยฐานผิดไปแล้ว (' + ((it0.costRebase && it0.costRebase.id) || cr0.id) + ')'; P.alreadyFixed = true; return P; }
+  const run = cr0 && cr0.id && cr0.status === 'running' ? cr0 : null;
+  if(run){ P.mode = 'resume'; P.run = run; P.batchesDone = Number(run.batchesDone) || 0; }
+  const runId = run ? String(run.id) : String(opts.runId || 'crf_preview');
+  P.runId = runId;
+  const VW = run ? _crfView(S0, itemId, run) : null;
+  const S = VW ? VW.V : S0, DONE = VW ? VW.done : null;
   const items = S.items || [], layers = S.fifoLayers || [];
   const it = items.find(x => x && x.id === itemId);
-  const P = { itemId, ok:false, deny:null, evidence:[], proposedFactor:null, factor:null, lots:[], records:[], transit:[], jes:[], untraceable:[], excluded:[], blockers:[], factorWarn:[], needAck:false, items:[], totals:{ before:0, after:0 }, sig:'' };
-  if(!it){ P.deny = 'ไม่พบสินค้า'; return P; }
-  if(it.costRebase && it.costRebase.id){ P.deny = 'สินค้านี้แก้ต้นทุนจากหน่วยฐานผิดไปแล้ว (' + it.costRebase.id + ')'; P.alreadyFixed = true; return P; }
   P.evidence = costRebaseEvidence(S, itemId);
   { const cnt = new Map(); P.evidence.filter(e => e.wrong).forEach(e => { const k = Number(e.factor.toPrecision(10)); cnt.set(k, (cnt.get(k) || 0) + 1); });
     let bn = 0; cnt.forEach((n, k) => { if(n > bn){ bn = n; P.proposedFactor = k; } }); }
-  const f = Number(opts.factor) > 0 && isFinite(Number(opts.factor)) ? Number(opts.factor) : P.proposedFactor;
+  const f = run ? Number(run.factor) : (Number(opts.factor) > 0 && isFinite(Number(opts.factor)) ? Number(opts.factor) : P.proposedFactor);
   if(!(f > 0) || _crfSame(f, 1)){ P.deny = 'ไม่พบหลักฐานว่าหน่วยฐานเปลี่ยน (ตัวคูณใน GR ตรงกับปัจจุบัน) — ระบุตัวคูณเองได้'; return P; }
   P.factor = f;
   // UAT S2: ตัวคูณที่ไม่มีหลักฐานรองรับ = ปรับมูลค่าสต๊อกโดยไม่มี JE (ห่างจาก GL 1300 เงียบ ๆ) → ต้องติ๊กรับทราบ (สีแดง) + เหตุผลยาว
@@ -15875,28 +15974,51 @@ function costRebasePlan(state, itemId, opts){
   if(f >= 1) P.factorWarn.push('ตัวคูณ ≥ 1 = ต้นทุนล็อตเพิ่มขึ้น (หน่วยฐานเปลี่ยนเป็นหน่วยเล็กลง ตัวคูณต้อง < 1)');
   if(P.proposedFactor > 0 && Math.abs(f / P.proposedFactor - 1) > 0.01) P.factorWarn.push('ตัวคูณ ' + f + ' ต่างจากที่ระบบเสนอ (' + P.proposedFactor + ') เกิน 1%');
   P.needAck = P.factorWarn.length > 0;
+  // CRF2 review N3: ตัวคูณ ≥ 1 = ดันต้นทุนทั้งสายขึ้นโดยไม่มี JE (CRF2 ใบผลิตไม่บล็อกแล้ว ผลกระทบกว้าง) → ห้ามเด็ดขาด (ไม่ใช่แค่รับทราบ)
+  if(f >= 1){ P.deny = 'ตัวคูณ ≥ 1 ทำไม่ได้ — ต้นทุนล็อตทั้งสายจะเพิ่มขึ้นโดยไม่มี JE (หน่วยฐานเปลี่ยนเป็นหน่วยเล็กลง ตัวคูณต้อง < 1)'; return P; }
   const evOf = (L) => L && L.grRef ? P.evidence.find(e => e.grNumber === L.grRef && (L.grLineIdx == null || e.lineIdx === Number(L.grLineIdx))) : null;
   // ต้นทุน "สเกลผิด" อ้างอิง = มัธยฐานของล็อตที่มีหลักฐาน GR ผิด · ไม่มี = costPrice
   const refOld = _crfMedian(layers.filter(L => L && L.itemId === itemId && (evOf(L) || {}).wrong).map(L => _crfN(L.unitCost))) || _crfN(it.costPrice);
   // UAT S2: ไม่มีต้นทุนอ้างอิง (ไม่มีล็อตจาก GR ผิด + costPrice 0) = แยกล็อตสเกลผิด/ถูกไม่ได้ → ปฏิเสธ (เดิมนับทุกล็อตว่าเกิน)
   if(!(refOld > 0)){ P.deny = 'ไม่มีต้นทุนอ้างอิงสเกลเดิม (ไม่มีล็อตจาก GR ที่ผิด และต้นทุนมาตรฐาน = 0) — แยกล็อตผิด/ถูกไม่ได้'; return P; }
   const srcInfl = (u) => u > 0 && _crfNear(u, refOld, refOld * f);
+  const cpOld = _crfN(it.costPrice), cpNew = srcInfl(cpOld) ? Number((cpOld * f).toFixed(6)) : null;
+  // ดัชนีล็อต (CRF2: ข้อมูลจริงหลายหมื่นล็อต — เดิม find/filter ทั้งหมวดต่อบันทึก)
+  const LBY = new Map(), LBW = new Map(), LBI = new Map();
+  layers.forEach(L => { if(!L || L.id == null) return; LBY.set(L.id, L);
+    if(L.weighLogKey){ const a = LBW.get(L.weighLogKey); if(a) a.push(L); else LBW.set(L.weighLogKey, [L]); }
+    const b = LBI.get(L.itemId); if(b) b.push(L); else LBI.set(L.itemId, [L]); });
   // ข้อมูลต่อสินค้าที่กระทบ: source = ตัวคูณเดียว · ปลายทาง = ล็อตต้นแบบ (seed) ราคาเดิม→ใหม่
-  const aff = new Map([[itemId, { level:0, source:true, seeds:[] }]]);
+  const SRC = { level:0, source:true, seeds:[] };
+  const aff = new Map([[itemId, SRC]]);
   const rows = new Map();   // layerId → แถวล็อตที่จะแก้
   const addRow = (L, level, kind, newUc, via) => {
     const oldUc = _crfN(L.unitCost), rem = _crfN(L.remaining);
     rows.set(L.id, { layerId:L.id, itemId:L.itemId, level, kind, branch:L.branch || null, locId:L.locId || null, lot:L.lot || '', date:L.date || '',
       remaining:rem, oldUc, newUc, before:rem * oldUc, after:rem * newUc, via:via || '' });
   };
-  for(const L of layers){
-    if(!L || L.itemId !== itemId || !L.id) continue;
+  const srcRows = [];
+  for(const L of (LBI.get(itemId) || [])){
+    if(!L.id) continue;
     const e = evOf(L), u = _crfN(L.unitCost);
     if(e && !e.wrong){ P.excluded.push({ layerId:L.id, lot:L.lot || '', reason:'ล็อตจาก ' + e.grNumber + ' ตัวคูณหน่วยตรงแล้ว (ต้นทุนถูก)' }); continue; }
     if(!(u > 0)) continue;
     if(!e && !srcInfl(u)){ P.excluded.push({ layerId:L.id, lot:L.lot || '', reason:'ต้นทุนอยู่ในสเกลที่ถูกแล้ว' }); continue; }
-    addRow(L, 0, 'source', u * f, e ? e.grNumber : (L.toRef || L.sourceRef || L.lot || ''));
+    srcRows.push([L, u * f, e ? e.grNumber : (L.toRef || L.sourceRef || L.lot || '')]);
   }
+  const _mm = (A) => A._mm || (A._mm = { minOld:Math.min(...A.seeds.map(z => z.old)), maxNew:Math.max(...A.seeds.map(z => z.nu)),
+    so:A.seeds.reduce((t, z) => t + z.old * z.q, 0), sn:A.seeds.reduce((t, z) => t + z.nu * z.q, 0) });
+  // ต้นทุนใหม่ของชิ้นราคา u ของสินค้า iid → { nu, approx } · null = ไม่กระทบ (สูตรเดียวกับ overOf ต่อหน่วย)
+  const nuOf = (iid, u) => {
+    const A = aff.get(iid); u = _crfN(u);
+    if(!A || !(u > 0)) return null;
+    if(A.source) return srcInfl(u) ? { nu:u * f, approx:false } : null;
+    const sd = A.seeds.find(z => _crfSame(u, z.old)); if(sd) return { nu:sd.nu, approx:false };
+    if(!A.seeds.length) return null;
+    const M = _mm(A);
+    if(M.minOld > M.maxNew * 2 && _crfNear(u, M.minOld, Math.max(M.maxNew, 1e-9)) && M.so > 0) return { nu:u * M.sn / M.so, approx:true };
+    return null;
+  };
   // ส่วนต้นทุนเกินของบรรทัดที่ตัด (qty หน่วยฐาน · cost รวม · parts ถ้ามี) → { over, approx }
   const overOf = (iid, qty, cost, parts) => {
     const A = aff.get(iid);
@@ -15908,122 +16030,281 @@ function costRebasePlan(state, itemId, opts){
       if(A.source){ if(srcInfl(x.u)) over += x.q * x.u * (1 - f); continue; }
       const sd = A.seeds.find(z => _crfSame(x.u, z.old));
       if(sd){ over += x.q * (sd.old - sd.nu); continue; }
-      const minOld = Math.min(...A.seeds.map(z => z.old)), maxNew = Math.max(...A.seeds.map(z => z.nu));
-      if(A.seeds.length && minOld > maxNew * 2 && _crfNear(x.u, minOld, Math.max(maxNew, 1e-9))){
-        const so = A.seeds.reduce((t, z) => t + z.old * z.q, 0), sn = A.seeds.reduce((t, z) => t + z.nu * z.q, 0);
-        if(so > 0){ over += x.q * x.u * (1 - sn / so); approx = true; }
+      if(!A.seeds.length) continue;
+      const M = _mm(A);
+      if(M.minOld > M.maxNew * 2 && _crfNear(x.u, M.minOld, Math.max(M.maxNew, 1e-9))){
+        if(M.so > 0){ over += x.q * x.u * (1 - M.sn / M.so); approx = true; }
       }
     }
     return { over, approx };
   };
-  // ตามรอยปลายทาง (หลายชั้น): ผลชั่งอิสระ (stock.consumed → ล็อต fl_prod_wf:<key>) + ใบผลิต (consumptions → fgReceipts.layerId)
-  //   ส่วนเกิน φ = ต้นทุนเกินที่ตัด ÷ ต้นทุนวัตถุดิบรวมของบันทึก → ล็อตผลผลิต unitCost × (1 − φ) (สัดส่วนเดียวกับตอนรับ)
-  //   ทำซ้ำจนนิ่ง (ชั้นถัดไปใช้ล็อตต้นแบบของชั้นก่อน) สูงสุด 6 รอบ
-  let recs = [], prod = new Map(), prevSig = null;
   const isWaste = (c) => !!c && (c.source === 'weigh_waste' || String(c.key || '').startsWith('wx:'));
-  for(let pass = 0; pass < 6; pass++){
-    recs = []; prod = new Map();
-    const unt = [], blk = [];
-    const seedOut = (L, level, phi, via) => { const old = _crfN(L.unitCost); prod.set(L.id, { L, level, nu: old * (1 - phi), via }); };
-    for(const w of (S.weighLogs || [])){
-      const st = w && w.stock;
-      if(!st || st.skipped || !(st.consumed || []).some(c => c && aff.has(c.itemId))) continue;
-      const key = String(w.deviceId || '') + '|' + String(w.id);
-      const A = (st.consumed || []).reduce((t, c) => t + _crfN(c && c.cost), 0);
-      let over = 0, approx = false, lv = 1;
-      // verify 1 (must): สัดส่วนต้นทุนที่ถูกต่อบรรทัดที่ตัด (k = ต้นทุนใหม่ ÷ เดิม · แยกตาม parts ถ้ามี) → ประทับบนผลชั่ง
-      //   ยกเลิกผลชั่งหลังแก้ (_weighFreeReturn) คืนวัตถุดิบ @ต้นทุนที่ถูก ไม่ใช่ต้นทุนเกินในประวัติ
-      const kFix = [];
-      const kOf = (iid, q, cost) => { const cc = _crfN(cost); if(!(cc > 0)) return 1; const o = overOf(iid, q, cc, null).over; return Math.max(0, (cc - o) / cc); };
-      (st.consumed || []).forEach((c, ci) => { if(!c || !aff.has(c.itemId)) return; const r = overOf(c.itemId, c.qty, c.cost, null);
-        over += r.over; approx = approx || r.approx; if(r.over > 0) lv = Math.max(lv, aff.get(c.itemId).level + 1);
-        const ps = Array.isArray(c.parts) ? c.parts.map(p => kOf(c.itemId, p && p.qty, p && p.cost)) : null;
-        const k = kOf(c.itemId, c.qty, c.cost);
-        if(k < 1 - 1e-12 || (ps && ps.some(x => x < 1 - 1e-12))) kFix.push({ i:ci, k, ...(ps ? { parts:ps } : {}) }); });
-      if(!(over > 1e-9) || !(A > 0)) continue;
-      const phi = Math.min(1, over / A), pre = 'fl_prod_' + _crfSan('wf:' + key), outs = [];
-      (st.produced || []).forEach(p => {
-        if(!p || !p.itemId || p.itemId === itemId) return;
-        const Ls = layers.filter(L => L && L.itemId === p.itemId && L.weighLogKey === key && String(L.id || '').startsWith(pre));
-        if(!Ls.length){ unt.push({ itemId:p.itemId, ref:'ชั่ง LOT ' + (w.lot || w.id), reason:'ไม่พบล็อตผลผลิตของผลชั่งนี้ (ถูกหักล้างติดลบ/ลบไปแล้ว)' }); return; }
-        Ls.forEach(L => { seedOut(L, lv, phi, 'ชั่ง LOT ' + (w.lot || w.id)); outs.push(L.id); });
-      });
-      recs.push({ kind:'weigh', ref:'ชั่ง ' + (w.recipeCode || w.recipeName || '') + ' LOT ' + (w.lot || w.id), key, date:String(w.postedOn || '').slice(0, 10) || '', total:A, over, phi, approx, level:lv, outputs:outs, kFix,
-        voided: !!(w.stockVoid || w.stockScrap) });
-    }
-    for(const o of (S.productionOrders || [])){
-      const cons = (o && o.consumptions || []).filter(c => c && !c.reversedAt && !isWaste(c));
-      if(!cons.some(c => (c.lines || []).some(l => l && aff.has(l.itemId)))) continue;
-      const groups = new Map();
-      cons.forEach(c => { const b = c.batchSeq == null ? null : c.batchSeq; if(!groups.has(b)) groups.set(b, []); groups.get(b).push(c); });
-      const bom = (S.boms || []).find(x => x && x.id === o.bomId);
-      const labor = !!bom && (_crfN(bom.laborCost) + _crfN(bom.overheadCost)) > 0;
-      groups.forEach((cs, b) => {
-        let A = 0, over = 0, approx = labor, lv = 1;
-        cs.forEach(c => (c.lines || []).forEach(l => {
-          if(!l || l.skipped) return;
-          A += _crfN(l.cost);
-          if(!aff.has(l.itemId)) return;
-          const ps = (l.parts || []).slice(), pc = ps.reduce((t, p) => t + _crfN(p && p.qty) * _crfN(p && p.unitCost), 0);
-          if(_crfN(l.negQty) > 1e-9) ps.push({ qty:_crfN(l.negQty), unitCost: Math.max(0, _crfN(l.cost) - pc) / _crfN(l.negQty) });
-          const r = overOf(l.itemId, l.baseQty, l.cost, ps.length ? ps : null);
-          over += r.over; approx = approx || r.approx; if(r.over > 0) lv = Math.max(lv, aff.get(l.itemId).level + 1);
-        }));
-        if(!(over > 1e-9) || !(A > 0)) return;
-        const phi = Math.min(1, over / A), outs = [], ref = (o.orderNumber || o.id) + (b != null ? ' · B' + b : '');
-        (o.fgReceipts || []).filter(r => r && r.layerId && !r.autoTO && (r.batchSeq == null ? null : r.batchSeq) === b).forEach(r => {
-          const L = layers.find(x => x && x.id === r.layerId);
-          if(!L){ unt.push({ itemId:r.itemId, ref, reason:'ไม่พบล็อตรับผลผลิต ' + r.layerId + ' (ถูกหักล้างติดลบ/ลบไปแล้ว)' }); return; }
-          if(L.itemId !== itemId){ seedOut(L, lv, phi, 'ใบผลิต ' + ref); outs.push(L.id); }
+  // ชิ้นต้นทุนของบรรทัดตัด (parts + ส่วนติดลบ) — ใช้ร่วมแผน/ตัวแก้ใบผลิต
+  const lineParts = (l) => { const ps = (l.parts || []).slice(), pc = ps.reduce((t, p) => t + _crfN(p && p.qty) * _crfN(p && p.unitCost), 0);
+    if(_crfN(l.negQty) > 1e-9) ps.push({ qty:_crfN(l.negQty), unitCost: Math.max(0, _crfN(l.cost) - pc) / _crfN(l.negQty) }); return ps; };
+  // ค่าแรง+โสหุ้ยของ group (CRF2 จุดเสี่ยง 5) — สูตรเดียวกับ PRODUCE_FG_TO_LOCATION: batch → batchLaborOh · ทั้งใบ → อัตราสูตร × สเกลใบ
+  const xOfGroup = (o, bom, b) => {
+    if(!bom) return 0;
+    if(b != null){ const bt = (o.batches || []).find(x => x && x.seq === b); if(bt){ const r = batchLaborOh(S, o, bt); return _crfN(r.labor) + _crfN(r.oh); } }
+    const rate = _crfN(bom.laborCost) + _crfN(bom.overheadCost);
+    return rate > 0 ? rate * (_crfN(orderRecipeScale(S, o, bom)) || 1) : 0;
+  };
+  // ตามรอยปลายทาง (หลายชั้น): ผลชั่งอิสระ (stock.consumed → ล็อต fl_prod_wf:<key>) + ใบผลิต (consumptions → fgReceipts.layerId)
+  //   ส่วนเกิน φ = ต้นทุนเกินที่ตัด ÷ (ต้นทุนวัตถุดิบ + ค่าแรง/โสหุ้ย) ของบันทึก → ล็อตผลผลิต unitCost × (1 − φ) (สัดส่วนเดียวกับตอนรับ)
+  //   ทำซ้ำจนนิ่ง (ชั้นถัดไปใช้ล็อตต้นแบบของชั้นก่อน) สูงสุด 6 รอบ · extra = seed ของล็อตติดลบที่ตีจากสูตร (negbom §7.1)
+  // CRF2 review S2: ใบผลิตจริง (ไม่ใช่มุมมองก่อนแก้) — แยก "กิจกรรมหลังแก้" (บรรทัด/ใบรับที่ไม่มีตรา crfFrom) ของใบที่ประทับแล้ว
+  const O0 = VW ? new Map((S0.productionOrders || []).filter(o => o && o.id).map(o => [o.id, o])) : null;
+  const runTrace = (extra) => {
+    let recs = [], prod = new Map(), prevSig = null, unt = [], oplans = new Map();
+    const mkAff = () => { const m = new Map([[itemId, SRC]]); extra.forEach((v, k) => m.set(k, { level:v.level, source:false, seeds:v.seeds.slice() })); return m; };
+    aff.clear(); mkAff().forEach((v, k) => aff.set(k, v));
+    for(let pass = 0; pass < 6; pass++){
+      recs = []; prod = new Map(); unt = []; oplans = new Map();
+      const seedOut = (L, level, phi, via) => { if(prod.has(L.id)) return; const old = _crfN(L.unitCost); prod.set(L.id, { L, level, nu: old * (1 - phi), via }); };
+      for(const w of (S.weighLogs || [])){
+        const st = w && w.stock;
+        if(!st || st.skipped || !(st.consumed || []).some(c => c && aff.has(c.itemId))) continue;
+        const key = _crfWKey(w);
+        const A = (st.consumed || []).reduce((t, c) => t + _crfN(c && c.cost), 0);
+        let over = 0, approx = false, lv = 1;
+        // verify 1 (must): สัดส่วนต้นทุนที่ถูกต่อบรรทัดที่ตัด (k = ต้นทุนใหม่ ÷ เดิม · แยกตาม parts ถ้ามี) → ประทับบนผลชั่ง
+        const kFix = [];
+        const kOf = (iid, q, cost) => { const cc = _crfN(cost); if(!(cc > 0)) return 1; const o = overOf(iid, q, cc, null).over; return Math.max(0, (cc - o) / cc); };
+        (st.consumed || []).forEach((c, ci) => { if(!c || !aff.has(c.itemId)) return; const r = overOf(c.itemId, c.qty, c.cost, null);
+          over += r.over; approx = approx || r.approx; if(r.over > 0) lv = Math.max(lv, aff.get(c.itemId).level + 1);
+          const ps = Array.isArray(c.parts) ? c.parts.map(p => kOf(c.itemId, p && p.qty, p && p.cost)) : null;
+          const k = kOf(c.itemId, c.qty, c.cost);
+          if(k < 1 - 1e-12 || (ps && ps.some(x => x < 1 - 1e-12))) kFix.push({ i:ci, k, ...(ps ? { parts:ps } : {}) }); });
+        if(!(over > 1e-9) || !(A > 0)) continue;
+        const phi = Math.min(1, over / A), pre = 'fl_prod_' + _crfSan('wf:' + key), outs = [];
+        (st.produced || []).forEach(p => {
+          if(!p || !p.itemId || p.itemId === itemId) return;
+          const Ls = (LBW.get(key) || []).filter(L => L.itemId === p.itemId && String(L.id || '').startsWith(pre));
+          if(!Ls.length){ unt.push({ itemId:p.itemId, ref:'ชั่ง LOT ' + (w.lot || w.id), reason:'ไม่พบล็อตผลผลิตของผลชั่งนี้ (ถูกหักล้างติดลบ/ลบไปแล้ว)' }); return; }
+          Ls.forEach(L => { if(outs.includes(L.id)) return; seedOut(L, lv, phi, 'ชั่ง LOT ' + (w.lot || w.id)); outs.push(L.id); });
         });
-        // UAT M2: ใบผลิตยังไม่ปิด (รับผลผลิตยังไม่ครบ/ยังไม่รับ) → รับทีหลังจะได้ล็อตต้นทุนเกินใหม่ แต่แก้ซ้ำไม่ได้ (ทำครั้งเดียว) = บล็อกยืนยัน
-        if(o.status !== 'completed' && o.status !== 'cancelled')
-          blk.push({ orderId:o.id, ref, itemId:o.itemId || null, status:o.status || '', received:outs.length });
-        else if(!outs.length) unt.push({ itemId:o.itemId || null, ref, reason:'ใบผลิตตัดวัตถุดิบต้นทุนเกินแต่ยังไม่มีล็อตรับผลผลิต (ต้นทุนในใบผลิตยังเกิน)' });
-        recs.push({ kind:'order', ref, orderId:o.id, batchSeq:b, date:'', total:A, over, phi, approx, level:lv, outputs:outs });
+        recs.push({ kind:'weigh', unit:'w:' + key, ref:'ชั่ง ' + (w.recipeCode || w.recipeName || '') + ' LOT ' + (w.lot || w.id), key, date:String(w.postedOn || '').slice(0, 10) || '', total:A, over, phi, approx, level:lv, outputs:outs, kFix,
+          voided: !!(w.stockVoid || w.stockScrap) });
+      }
+      for(const o of (S.productionOrders || [])){
+        if(!o) continue;
+        // CRF2 §4: ใบที่แก้ในที่แล้ว (run นี้) → ใช้ group ที่ประทับไว้ (ใบรับ/บรรทัดตัดที่มาทีหลัง = งานหลังแก้ ไม่แก้ซ้ำ)
+        if(o.__crf){
+          const gs = (o.__crf.groups || []).map(g => {
+            const ref = (o.orderNumber || o.id) + (g.b != null ? ' · B' + g.b : ''), outs = [];
+            (g.outs || []).forEach(id => { const L = LBY.get(id); if(L && L.itemId !== itemId){ seedOut(L, g.lv, g.phi, 'ใบผลิต ' + ref); outs.push(id); } });
+            recs.push({ kind:'order', unit:'o:' + o.id, ref, orderId:o.id, batchSeq:g.b, date:'', total:g.A, labor:g.X, over:g.over, phi:g.phi, approx:!!g.approx, level:g.lv, outputs:outs });
+            return { b:g.b, A:g.A, X:g.X, over:g.over, phi:g.phi, level:g.lv, approx:!!g.approx, outs, ...(g.post ? { post:true } : {}) };
+          });
+          // CRF2 review S2 (สัญญา §4 "คิดตามกติกาเดิม"): ใบที่ประทับแล้วมีบรรทัดตัดใหม่ (ไม่มี crfFrom) ที่ต้นทุนเกิน (ตัดล็อตที่ยังไม่แก้ระหว่างรอบ)
+          //   → group "หลังแก้" ราย batch: A = ต้นทุนตัดปัจจุบันของ batch (บรรทัดที่แก้แล้ว = ค่าใหม่) · φ = over ÷ (A + X) · ล็อตรับของ batch นั้นที่ไม่อยู่ใน outs เดิม/ไม่มีตรา
+          //   ลงแล้วประทับต่อท้าย o.crf.groups (post:true) + crfFrom บนบรรทัด/ใบรับ → แผนถัดไปอ่านจาก group ที่ประทับ (ไม่แก้ซ้ำ)
+          const o0 = O0 && O0.get(o.id), post = [];
+          if(o0){
+            const stOuts = new Set((o.__crf.groups || []).flatMap(g => g.outs || [])), byB = new Map();
+            (o0.consumptions || []).forEach(c => {
+              if(!c || c.reversedAt || isWaste(c)) return;
+              const b = c.batchSeq == null ? null : c.batchSeq;
+              let g = byB.get(b); if(!g){ g = { A:0, over:0, approx:false, lv:1 }; byB.set(b, g); }
+              (c.lines || []).forEach(l => {
+                if(!l || l.skipped) return;
+                g.A += _crfN(l.cost);
+                if(l.crfFrom || !aff.has(l.itemId)) return;
+                const ps = lineParts(l), r = overOf(l.itemId, l.baseQty, l.cost, ps.length ? ps : null);
+                if(r.over > 1e-9){ g.over += r.over; g.approx = g.approx || r.approx; g.lv = Math.max(g.lv, aff.get(l.itemId).level + 1); }
+              });
+            });
+            if([...byB.values()].some(g => g.over > 1e-9)){
+              const bom = (S.boms || []).find(x => x && x.id === o0.bomId);
+              byB.forEach((g, b) => {
+                if(!(g.over > 1e-9) || !(g.A > 0)) return;
+                const X = xOfGroup(o0, bom, b), inSt = (o.__crf.groups || []).some(x => (x.b == null ? null : x.b) === b);
+                const approx = g.approx || X > 0 || inSt, phi = Math.min(1, g.over / (g.A + X)), outs = [];
+                const ref = (o.orderNumber || o.id) + (b != null ? ' · B' + b : '') + ' (หลังแก้)';
+                (o0.fgReceipts || []).filter(r => r && r.layerId && !r.autoTO && !('crfFrom' in r) && !stOuts.has(r.layerId) && (r.batchSeq == null ? null : r.batchSeq) === b).forEach(r => {
+                  const L = LBY.get(r.layerId);
+                  if(!L){ unt.push({ itemId:r.itemId, ref, reason:'ไม่พบล็อตรับผลผลิต ' + r.layerId + ' (ถูกหักล้างติดลบ/ลบไปแล้ว)' }); return; }
+                  if(L.itemId !== itemId && !outs.includes(L.id)){ seedOut(L, g.lv, phi, 'ใบผลิต ' + ref); outs.push(L.id); }
+                });
+                recs.push({ kind:'order', unit:'o:' + o.id, ref, orderId:o.id, batchSeq:b, date:'', total:g.A, labor:X, over:g.over, phi, approx, level:g.lv, outputs:outs, post:true });
+                post.push({ b, A:g.A, X, over:g.over, phi, level:g.lv, approx, outs, post:true });
+              });
+            }
+          }
+          oplans.set(o.id, { o, groups:gs.concat(post), stored:true, post, o0 });
+          continue;
+        }
+        const cons = (o.consumptions || []).filter(c => c && !c.reversedAt && !isWaste(c));
+        if(!cons.some(c => (c.lines || []).some(l => l && aff.has(l.itemId)))) continue;
+        const groups = new Map();
+        cons.forEach(c => { const b = c.batchSeq == null ? null : c.batchSeq; if(!groups.has(b)) groups.set(b, []); groups.get(b).push(c); });
+        const bom = (S.boms || []).find(x => x && x.id === o.bomId);
+        const gs = [];
+        groups.forEach((cs, b) => {
+          let A = 0, over = 0, approx = false, lv = 1;
+          cs.forEach(c => (c.lines || []).forEach(l => {
+            if(!l || l.skipped) return;
+            A += _crfN(l.cost);
+            if(!aff.has(l.itemId)) return;
+            const ps = lineParts(l);
+            const r = overOf(l.itemId, l.baseQty, l.cost, ps.length ? ps : null);
+            over += r.over; approx = approx || r.approx; if(r.over > 0) lv = Math.max(lv, aff.get(l.itemId).level + 1);
+          }));
+          if(!(over > 1e-9) || !(A > 0)) return;
+          // CRF2 จุดเสี่ยง 5: φ = over ÷ (A + X) — ล็อตผลผลิต = (A + X)·share/แผน → ใหม่ = (A − over + X)·share/แผน (ค่าแรงคงอยู่ในล็อต)
+          const X = xOfGroup(o, bom, b);
+          if(X > 0) approx = true;
+          const phi = Math.min(1, over / (A + X)), outs = [], ref = (o.orderNumber || o.id) + (b != null ? ' · B' + b : '');
+          (o.fgReceipts || []).filter(r => r && r.layerId && !r.autoTO && (r.batchSeq == null ? null : r.batchSeq) === b).forEach(r => {
+            const L = LBY.get(r.layerId);
+            if(!L){ unt.push({ itemId:r.itemId, ref, reason:'ไม่พบล็อตรับผลผลิต ' + r.layerId + ' (ถูกหักล้างติดลบ/ลบไปแล้ว)' }); return; }
+            if(L.itemId !== itemId && !outs.includes(L.id)){ seedOut(L, lv, phi, 'ใบผลิต ' + ref); outs.push(L.id); }
+          });
+          // CRF2 §4: ใบยังไม่ปิด = แก้ต้นทุนในใบ (ไม่บล็อก) · ใบปิด/ยกเลิกแล้วไม่มีล็อตรับ → ตรวจเอง (ทางรับนอกใบ)
+          if(!outs.length && (o.status === 'completed' || o.status === 'cancelled'))
+            unt.push({ itemId:o.itemId || null, ref, reason:'ใบผลิตตัดวัตถุดิบต้นทุนเกินแต่ไม่มีล็อตรับผลผลิตในใบ (ปิดแล้ว) — ต้นทุนในใบแก้แล้ว ตรวจล็อตที่รับทางอื่นเอง' });
+          recs.push({ kind:'order', unit:'o:' + o.id, ref, orderId:o.id, batchSeq:b, date:'', total:A, labor:X, over, phi, approx, level:lv, outputs:outs });
+          gs.push({ b, A, X, over, phi, level:lv, approx, outs });
+        });
+        if(gs.length) oplans.set(o.id, { o, groups:gs, stored:false });
+      }
+      // ล็อตต้นแบบรอบนี้ → สินค้าปลายทางรอบหน้า
+      const nextAff = mkAff();
+      prod.forEach(({ L, level, nu }) => {
+        const x = nextAff.get(L.itemId) || { level, source:false, seeds:[] };
+        if(x.source) return;
+        x.level = Math.min(x.level, level); x.seeds.push({ layerId:L.id, old:_crfN(L.unitCost), nu, q:Math.abs(_crfN(L.qty)) || 1 });
+        nextAff.set(L.itemId, x);
       });
+      const sg = [...prod.entries()].map(([id, x]) => id + ':' + x.nu.toPrecision(9)).sort().join('|');
+      aff.clear(); nextAff.forEach((v, k) => aff.set(k, v));
+      if(sg === prevSig) break;
+      prevSig = sg;
     }
-    // ล็อตต้นแบบรอบนี้ → สินค้าปลายทางรอบหน้า
-    const nextAff = new Map([[itemId, aff.get(itemId)]]);
-    prod.forEach(({ L, level, nu }) => {
-      const x = nextAff.get(L.itemId) || { level, source:false, seeds:[] };
-      x.level = Math.min(x.level, level); x.seeds.push({ layerId:L.id, old:_crfN(L.unitCost), nu, q:Math.abs(_crfN(L.qty)) || 1 });
-      nextAff.set(L.itemId, x);
+    return { recs, prod, unt, oplans };
+  };
+  // แถวทั้งหมดจากผลตามรอย: source + ผลผลิต + ติดลบตีจากสูตร + copy (ล็อตที่โอน/แยกต่อจากล็อตต้นแบบ = ต้นทุนต่อหน่วยเดิมทุกตัวอักษร)
+  const copyUnt = [];
+  const buildRows = (T, negRows) => {
+    rows.clear(); copyUnt.length = 0;
+    srcRows.forEach(([L, nu, via]) => addRow(L, 0, 'source', nu, via));
+    T.prod.forEach(({ L, level, nu, via }) => { if(!rows.has(L.id)) addRow(L, level, 'produced', nu, via); });
+    negRows.forEach(x => { if(!rows.has(x.L.id)) addRow(x.L, x.level, 'negbom', x.nu, x.via); });
+    aff.forEach((A, iid) => {
+      if(A.source || !A.seeds.length) return;
+      const M = _mm(A);
+      for(const L of (LBI.get(iid) || [])){
+        if(!L.id || rows.has(L.id)) continue;
+        const u = _crfN(L.unitCost), sd = A.seeds.find(z => _crfSame(u, z.old));
+        if(sd){ addRow(L, A.level, 'copy', sd.nu, (L.toRef || L.sourceRef || L.lot || '') + ' ← ' + sd.layerId); continue; }
+        if(u > 0 && M.minOld > M.maxNew * 2 && _crfNear(u, M.minOld, Math.max(M.maxNew, 1e-9))){
+          // CRF2 review S3: ล็อตติดลบต้นทุนปน (ไม่ตรงล็อตต้นแบบ) → แก้ × สัดส่วนล็อตต้นแบบ (ประมาณ · สูตรเดียวกับ nuOf) + ตรา
+          //   ไม่แก้ = ของเข้าหักล้าง NEG นี้ได้ negPriceDiff ติดลบปลอม (เช็กลิสต์ acct_neg_price_diff ชวนบัญชีลง JE) · ยังขึ้นรายการให้บัญชีรู้ (fixed:true)
+          if(_crfIsNeg(L) && M.so > 0){
+            addRow(L, A.level, 'negmix', u * M.sn / M.so, 'ติดลบต้นทุนปน (ประมาณ × ' + (M.sn / M.so).toPrecision(4) + ')'); rows.get(L.id).approx = true;
+            copyUnt.push({ itemId:iid, ref:'ล็อต ' + (L.lot || L.id), layerId:L.id, fixed:true, reason:'ล็อตติดลบต้นทุนปน — แก้แบบประมาณ (× สัดส่วนล็อตต้นแบบ) แล้ว · ตรวจผลต่างตอนของเข้าหักล้าง' });
+            continue;
+          }
+          copyUnt.push({ itemId:iid, ref:'ล็อต ' + (L.lot || L.id), layerId:L.id, reason:'ต้นทุนสูงผิดปกติแต่ไม่ตรงล็อตต้นทางใด (ตัดปน/ติดลบ) — ตรวจเอง' });
+        }
+      }
     });
-    const sg = [...prod.entries()].map(([id, x]) => id + ':' + x.nu.toPrecision(9)).sort().join('|');
-    aff.clear(); nextAff.forEach((v, k) => aff.set(k, v));
-    P.untraceable = unt; P.blockers = blk;
-    if(sg === prevSig) break;
-    prevSig = sg;
-  }
-  P.records = recs;
-  prod.forEach(({ L, level, nu, via }) => addRow(L, level, 'produced', nu, via));
-  // ล็อตที่โอน/แยกต่อจากล็อตต้นแบบ (TR/TO/ส่งมอบ/แยกล็อต = ต้นทุนต่อหน่วยเดิมทุกตัวอักษร) → ราคาใหม่เท่าต้นแบบ
-  aff.forEach((A, iid) => {
-    if(A.source) return;
-    const minOld = Math.min(...A.seeds.map(z => z.old)), maxNew = Math.max(...A.seeds.map(z => z.nu));
-    for(const L of layers){
-      if(!L || L.itemId !== iid || !L.id || rows.has(L.id)) continue;
-      const u = _crfN(L.unitCost), sd = A.seeds.find(z => _crfSame(u, z.old));
-      if(sd){ addRow(L, A.level, 'copy', sd.nu, (L.toRef || L.sourceRef || L.lot || '') + ' ← ' + sd.layerId); continue; }
-      if(u > 0 && minOld > maxNew * 2 && _crfNear(u, minOld, Math.max(maxNew, 1e-9)))
-        P.untraceable.push({ itemId:iid, ref:'ล็อต ' + (L.lot || L.id), layerId:L.id, reason:'ต้นทุนสูงผิดปกติแต่ไม่ตรงล็อตต้นทางใด (ตัดปน/ติดลบ) — ตรวจเอง' });
+  };
+  // §7.1 negbom: สินค้า X (ไม่อยู่ในแผน) ที่มีล็อตติดลบ และสูตรของ X (ลึก ≤ 3 ชั้น) มีสินค้าที่แก้ → ราคา NEG ตีจากสูตรเดิม → แก้ × สูตรใหม่/สูตรเดิม
+  const bomCache = new Map(), negUnt = [];
+  const bomAffLv = (bom, br, d, seen) => {
+    let lv = -1;
+    for(const m of (bom.materials || [])){
+      if(!m || !m.itemId) continue;
+      const A = aff.get(m.itemId);
+      if(A) lv = Math.max(lv, A.level);
+      else if(d < 3 && !seen.has(m.itemId)){ seen.add(m.itemId); const sb = findBomForOutput(S, m.itemId, br); if(sb){ const x = bomAffLv(sb, br, d + 1, seen); if(x >= 0) lv = Math.max(lv, x + 1); } }
     }
-  });
-  const clsU = (iid, u) => { const A = aff.get(iid); if(!A || !(u > 0)) return null;
-    if(A.source) return srcInfl(u) ? u * f : null;
-    const sd = A.seeds.find(z => _crfSame(u, z.old)); return sd ? sd.nu : null; };
-  // ใบโอนที่ยังรับไม่ครบ: ต้นทุนชิ้นที่ส่ง (breakdown) ยังเป็นค่าเดิม → แก้ไปพร้อมกัน ไม่งั้นรับเข้าแล้วได้ล็อตต้นทุนเกินอีก
+    return lv;
+  };
+  const bomUnit = (bom, X, br, useNew) => {
+    const mids = new Set((bom.materials || []).map(m => m && m.itemId).filter(Boolean));
+    const wl = layers.filter(L => L && mids.has(L.itemId)).map(L => { const r = useNew ? rows.get(L.id) : null; return r ? { ...L, unitCost:r.newUc } : { ...L }; });
+    const S2 = useNew && cpNew != null ? { ...S, items:items.map(i => i && i.id === itemId ? { ...i, costPrice:cpNew } : i) } : S;
+    const exp = explodeBomMaterials(bom, 1, S2, br, { workingLayers:wl });
+    const total = _crfN(exp.totalCost) + _crfN(bom.laborCost) + _crfN(bom.overheadCost);
+    const outs = getBomOutputs(bom), tr = outs.reduce((t, o) => t + (Number(o.ratio || o.qty) || 0), 0) || 1;
+    const o = outs.find(x => x && x.productId === X); if(!o) return 0;
+    const y = yieldQtyForOutput(S, bom, X);
+    return y > 0 ? total * ((Number(o.ratio || o.qty) || 0) / tr) / y : 0;
+  };
+  const detectNegbom = (have) => {
+    const found = []; negUnt.length = 0;
+    for(const L of layers){
+      if(!_crfIsNeg(L) || !L.id || aff.has(L.itemId) || rows.has(L.id) || have.has(L.id) || !(_crfN(L.qty) < 0)) continue;
+      const br = L.branch || null, ck = L.itemId + '|' + br;
+      let c = bomCache.get(ck);
+      if(c === undefined){
+        const bom = findBomForOutput(S, L.itemId, br);
+        const lv = bom ? bomAffLv(bom, br, 1, new Set()) : -1;
+        c = lv < 0 ? null : { bom, level:lv + 1, old:bomUnit(bom, L.itemId, br, false), nu:bomUnit(bom, L.itemId, br, true) };
+        bomCache.set(ck, c);
+      }
+      if(!c || !(c.old > 2 * c.nu) || !(c.nu > 0)) continue;   // สูตรไม่ได้แพงขึ้นเพราะสินค้าที่แก้ (ผลต่างเล็ก) = ไม่แตะ
+      const u = _crfN(L.unitCost);
+      if(u > 0 && _crfNear(u, c.old, c.nu)) found.push({ L, level:c.level, nu:u * c.nu / c.old, via:'ติดลบตีจากสูตร ' + (c.bom.code || c.bom.name || c.bom.id) });
+      else if(u > 0) negUnt.push({ itemId:L.itemId, ref:'ล็อต ' + (L.lot || L.id), layerId:L.id, reason:'ติดลบ ตีต้นทุนจากสูตรที่มีสินค้าที่แก้ — ราคาไม่ตรงสูตรเดิม/ใหม่ ตรวจเอง' });
+    }
+    return found;
+  };
+  const extra = new Map(), negRows = [], negHave = new Set();
+  let T = null;
+  for(let outer = 0; outer < 2; outer++){
+    T = runTrace(extra);
+    buildRows(T, negRows);
+    const found = detectNegbom(negHave);
+    if(!found.length) break;
+    found.forEach(x => { negHave.add(x.L.id); negRows.push(x);
+      const e = extra.get(x.L.itemId) || { level:x.level, seeds:[] }; e.level = Math.min(e.level, x.level);
+      e.seeds.push({ layerId:x.L.id, old:_crfN(x.L.unitCost), nu:x.nu, q:Math.abs(_crfN(x.L.qty)) || 1 }); extra.set(x.L.itemId, e); });
+    if(outer === 1) buildRows(T, negRows);   // รอบนอกครบ 2 → เพิ่มแถวโดยไม่ตามรอยต่อ
+  }
+  P.records = T.recs;
+  P.untraceable = T.unt.concat(copyUnt, negUnt);
+  P.blockers = [];   // CRF2 §4: ใบผลิตไม่บล็อกแล้ว (คง field ไว้ให้หน้าจอเดิม)
+  // §4 ใบผลิตที่ตัดทางเดิม (ไม่มี consumptions) แต่ actualMaterialLots ต้นทุนเกิน → แก้ในใบ (ยกเลิกใบคืน @ต้นทุนที่ถูก) · ล็อตรับของใบนี้ตามรอยไม่ได้
+  for(const o of (S.productionOrders || [])){
+    if(!o || o.__crf || T.oplans.has(o.id)) continue;
+    if(!(o.actualMaterialLots || []).some(x => x && nuOf(x.itemId, x.unitCost))) continue;
+    T.oplans.set(o.id, { o, groups:[], stored:false, lotsOnly:true });
+    if((o.fgReceipts || []).some(r => r && r.layerId && !r.autoTO))
+      P.untraceable.push({ itemId:o.itemId || null, ref:o.orderNumber || o.id, reason:'ใบผลิตตัดวัตถุดิบทางเดิม (ไม่มีบันทึกตัดราย batch) — ต้นทุนในใบแก้แล้ว แต่ล็อตรับผลผลิตตามรอยไม่ได้ ตรวจเอง' });
+  }
+  // §5.2 ใบโอนค้างรับ + ใบที่ตัดปิดแบบ "คืนต้นทาง" แต่ยังไม่คืน (RETURN_TO_SHORT ใช้ tl.unitCost) → แก้ชิ้น + ต้นทุนบรรทัด
+  const toRet = (to) => { if(to.shortReturnedAt) return true; const pre = 'mv_toret_' + _crfSan(to.id) + '_';
+    return (S.movements || []).some(m => m && (String(m.id || '').indexOf(pre) === 0 || (m.type === 'transfer_return' && m.ref === to.toNumber && m.branch === to.fromBranch))); };
   for(const to of (S.transferOrders || [])){
     if(!to || to.status === 'cancelled') continue;
+    let retShort = null;
     (to.lines || []).forEach((tl, li) => {
-      if(!tl || !aff.has(tl.itemId) || tl.closedShort || to.status === 'received' || _crfN(tl.receivedQty) >= _crfN(tl.qty) - 1e-9) return;   // verify 4: ตัดปิดแล้ว = ไม่ใช่ค้างรับ
+      if(!tl || !aff.has(tl.itemId)) return;
+      const pend = !(tl.closedShort || to.status === 'received' || _crfN(tl.receivedQty) >= _crfN(tl.qty) - 1e-9);   // verify 4: ตัดปิดแล้ว = ไม่ใช่ค้างรับ
+      let ret = false;
+      if(!pend && to.closedShort && to.shortAction === 'return' && tl.finalQty != null && _crfN(tl.qty) - _crfN(tl.finalQty) > 1e-9){
+        if(retShort == null) retShort = !toRet(to); ret = retShort; }
+      if(!pend && !ret) return;
       const pieces = [];
-      (tl.breakdown || []).forEach((b, bi) => { const nu = clsU(tl.itemId, _crfN(b && b.unitCost)); if(nu != null) pieces.push({ i:bi, old:_crfN(b.unitCost), nu }); });
-      const lnu = clsU(tl.itemId, _crfN(tl.unitCost));
-      if(pieces.length || lnu != null) P.transit.push({ toId:to.id, toNumber:to.toNumber || to.id, lineIdx:li, itemId:tl.itemId, pieces,
-        lineUc: lnu != null ? { old:_crfN(tl.unitCost), nu:lnu } : null });
+      let so = 0, sn = 0, sq = 0;
+      (tl.breakdown || []).forEach((b, bi) => { if(!b) return; const q = _crfN(b.qty), u = _crfN(b.unitCost), r = nuOf(tl.itemId, u);
+        if(r) pieces.push({ i:bi, old:u, nu:r.nu }); if(q > 0){ sq += q; so += q * u; sn += q * (r ? r.nu : u); } });
+      const rest = _crfN(tl.qty) - sq, lu = _crfN(tl.unitCost);
+      if(rest > 1e-9){ const r = nuOf(tl.itemId, lu); so += rest * lu; sn += rest * (r ? r.nu : lu); }
+      const lnu = so > 0 ? lu * sn / so : null;
+      const lineUc = lnu != null && !_crfSame(lnu, lu) ? { old:lu, nu:lnu } : null;
+      if(pieces.length || lineUc) P.transit.push({ toId:to.id, toNumber:to.toNumber || to.id, lineIdx:li, itemId:tl.itemId, pieces, lineUc, kind:pend ? 'transit' : 'return' });
     });
+  }
+  // §5.1 ใบเบิก (บันทึกอย่างเดียว) — VOID_QUICK_ISSUE คืน @ l.unitCost → แก้ล็อตในใบ + ต้นทุนบรรทัด
+  for(const mi of (S.materialIssues || [])){
+    if(!mi || mi.source !== 'quick' || mi.status === 'voided') continue;
+    const ls = [];
+    (mi.items || []).forEach((l, li) => { if(l && aff.has(l.itemId) && (l.lots || []).some(b => b && nuOf(l.itemId, b.unitCost))) ls.push(li); });
+    if(ls.length) P.issues.push({ miId:mi.id, number:mi.number || mi.slipNumber || mi.id, lines:ls });
   }
   // JE ที่ลงบัญชีด้วยต้นทุนเกิน: JE ผูก movement (sourceId / je_adj_<mv>) ของสินค้าที่กระทบ → ยอดเกิน (ไม่แก้อัตโนมัติ)
   const mvs = new Map();
@@ -16093,31 +16374,304 @@ function costRebasePlan(state, itemId, opts){
     const q = Math.abs(_crfN(m.qty)), u = _crfN(m.fifoUnitCost) || _crfN(m.unitCost) || (_crfN(m.fifoCost) || _crfN(m.cost)) / q;
     if(u > 0 && overOf(m.itemId, q, q * u, null).over > 0.005) P.untraceable.push({ itemId:m.itemId, ref:(m.ref || m.id) + ' (' + m.type + ')', movementId:m.id, reason:'ตัดออกด้วยต้นทุนเกินแต่ไม่พบ JE ที่ผูกไว้ — ตรวจเอง' });
   });
-  // verify 1: movement ตัดออกที่ต้นทุนเกิน (มี JE/ตามไม่ได้) → audit mvIds · REVERSE_ADJUST ปฏิเสธหลังแก้
+  // CRF2 review M1 (รายงานอย่างเดียว · ไม่ลง JE อัตโนมัติ): บรรทัดใบกำกับขาย/ขายหน้าร้านของสินค้าที่กระทบ ที่ต้นทุนขาย (cogs) ต่อหน่วยอยู่สเกลเกิน
+  //   sale_out ไม่มีต้นทุนบน movement และ JE ต้นทุนขาย (sales_inv/sales_light) ผูกใบ ไม่ผูก movement → สแกนจากบรรทัดใบตรง ๆ
+  //   ส่วนเกิน = overOf (ตรงล็อตต้นแบบ/ประมาณ) · ไม่เข้า แต่ต้นทุน/หน่วย > 3 × ต้นทุนใหม่สูงสุดของล็อตต้นแบบ → ประมาณ = จำนวน × ต้นทุนใหม่เฉลี่ย
+  //   GM ลง JE ปรับปรุงเอง (Dr 1300 / Cr ต้นทุนขาย) · ห้ามยกเลิกใบเหล่านี้หลังแก้ (คืนล็อต @cogs เดิม)
+  P.salesCogs = []; P.salesCogsOver = 0;
+  const scLine = (kind, doc, num, l, li) => {
+    if(!l || !aff.has(l.itemId) || l.noStock === true || l.lineKind === 'kit') return;
+    const q = _crfN(l.baseQty), c = _crfN(l.cogs); if(!(q > 0) || !(c > 0)) return;
+    const sp = (Array.isArray(l.srcParts) ? l.srcParts : []).filter(p => p && _crfN(p.qty) > 0 && p.cost != null && isFinite(Number(p.cost)));
+    const r = overOf(l.itemId, q, c, sp.length ? sp.map(p => ({ qty:_crfN(p.qty), unitCost:_crfN(p.cost) / _crfN(p.qty) })) : null);
+    let over = r.over, approx = r.approx;
+    const A = aff.get(l.itemId);
+    if(!(over > 0.005) && !A.source && A.seeds.length){ const M = _mm(A), sq = A.seeds.reduce((t, z) => t + z.q, 0);
+      if(M.minOld > M.maxNew * 2 && sq > 0 && c / q > 3 * M.maxNew){ over = c - q * (M.sn / sq); approx = true; } }
+    if(!(over > 0.005)) return;
+    over = Math.min(over, c);
+    P.salesCogs.push({ kind, docId:doc.id, siNumber:num, lineIdx:li, itemId:l.itemId, qty:q, cogs:Number(c.toFixed(2)), estCorrect:Number((c - over).toFixed(2)), over:Number(over.toFixed(2)),
+      date:String(doc.invDate || doc.date || '').slice(0, 10), ...(approx ? { approx:true } : {}), ...(sp.some(p => p.neg) ? { neg:true } : {}) });
+    P.salesCogsOver += over;
+  };
+  (S.salesInvoices || []).forEach(si => { if(!si || si.voided || si.status === 'voided' || si.status === 'cancelled') return; (si.lines || []).forEach((l, li) => scLine('si', si, si.siNumber || si.id, l, li)); });
+  (S.salesLight || []).forEach(e => { if(!e || e.voided) return; (e.lines || []).forEach((l, li) => scLine('sl', e, e.slNumber || e.id, l, li)); });
+  P.salesCogsOver = Number(P.salesCogsOver.toFixed(2));
+  // CRF2 review รอบ 2 (should_fix 4 · รายงานอย่างเดียว): นำเข้ายอดขาย POS (ADD_POS_IMPORT · JE source 'pos_import') ของสินค้าที่กระทบ ตั้งแต่วันที่ต้นทุนเริ่มผิด
+  //   ใบนำเข้าไม่เก็บต้นทุนต่อสินค้า (มีแค่ cogsTotal ทั้งใบ · ต้นทุน FG เฉลี่ยตอนนำเข้า) → ส่วนเกิน = ประมาณ (ขาย+เสีย) × (ต้นทุนเดิมเฉลี่ย − ใหม่เฉลี่ย ของล็อตต้นแบบ) · ไม่เกิน cogsTotal ของใบ
+  P.inflSince = [...srcRows.map(x => String(x[0].date || '').slice(0, 10)), ...P.evidence.filter(e => e.wrong).map(e => String(e.date || '').slice(0, 10))].filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x)).sort()[0] || '';
+  P.posCogs = []; P.posCogsOver = 0;
+  const perUnitOver = (iid) => { const A = aff.get(iid); if(!A) return 0;
+    if(A.source) return refOld * (1 - f);
+    if(!A.seeds.length) return 0;
+    const M = _mm(A), sq = A.seeds.reduce((t, z) => t + z.q, 0);
+    return sq > 0 && M.so > M.sn ? (M.so - M.sn) / sq : 0; };
+  (S.posImports || []).forEach(pi => {
+    if(!pi || pi.status === 'voided' || pi.voided) return;
+    const dt = String(pi.importDate || '').slice(0, 10);
+    if(P.inflSince && dt && dt < P.inflSince) return;
+    const rws = [];
+    (pi.detail || []).forEach(r => { if(!r || !aff.has(r.itemId)) return; const q = _crfN(r.sold) + _crfN(r.scrap); if(!(q > 0)) return;
+      rws.push({ itemId:r.itemId, qty:q, est:q * perUnitOver(r.itemId) }); });
+    if(!rws.length) return;
+    const ct = _crfN(pi.cogsTotal), tot = rws.reduce((t, r) => t + r.est, 0), cap = tot > ct && tot > 0 ? ct / tot : 1;
+    rws.forEach(r => { const over = Number((r.est * cap).toFixed(2));
+      P.posCogs.push({ kind:'pos', docId:pi.id, importNumber:pi.importNumber || pi.id, date:dt, branchId:pi.branchId || null, itemId:r.itemId, qty:Number(r.qty.toFixed(4)),
+        cogsTotal:Number(ct.toFixed(2)), estOver:over, jeId:pi.jeId || null, approx:true });
+      P.posCogsOver += over; });
+  });
+  P.posCogsOver = Number(P.posCogsOver.toFixed(2));
+  // CRF2 review รอบ 2 (should_fix 1): costPrice ของสินค้าปลายทาง (ไม่ใช่ต้นเหตุ) ที่ยังอยู่สเกลเดิมของล็อตต้นแบบ → negUnitCost ตี NEG ใหม่แพงต่อหลังแก้ (preflight · ไม่แก้ให้)
+  P.costPriceSuspect = [];
+  aff.forEach((A, iid) => { if(A.source || !A.seeds.length) return; const ii = items.find(y => y && y.id === iid) || {}, cp = _crfN(ii.costPrice), M = _mm(A);
+    if(cp > 0 && _crfNear(cp, M.minOld, Math.max(M.maxNew, 1e-9))) P.costPriceSuspect.push({ itemId:iid, code:ii.code || '', name:ii.name || '', costPrice:cp,
+      minOld:Number(M.minOld.toPrecision(9)), maxNew:Number(M.maxNew.toPrecision(9)) }); });
+  // verify 1: movement ตัดออกที่ต้นทุนเกิน (มี JE/ตามไม่ได้) → ประทับ m.crf (CRF2 §6) · REVERSE_ADJUST ปฏิเสธหลังแก้
   P.mvIds = [...new Set([...P.jes.flatMap(j => j.movementIds || []), ...P.untraceable.map(x => x.movementId).filter(Boolean)])];
   // verify 2: ล็อตจาก GR ผิดยังนับจำนวนเป็นลัง (baseQty = qty) — GL 1300 ลงไว้ qty × ต้นทุนเดิม · หลังแก้มูลค่าเหลือ qty × ใหม่
   //   glCarried = มูลค่าที่ GL รับไปแล้วแต่สต๊อกไม่มี · qtyGap = ปริมาณที่ขาด (หน่วยฐาน) → ตอนนับปรับเพิ่ม (D4) ห้ามลง GL ซ้ำ
   P.glCarried = 0; P.qtyGap = 0;
-  layers.forEach(L => { if(!L || L.itemId !== itemId || !rows.has(L.id) || !(evOf(L) || {}).wrong) return;
+  (LBI.get(itemId) || []).forEach(L => { if(!rows.has(L.id) || !(evOf(L) || {}).wrong) return;
     const q = _crfN(L.qty); if(!(q > 0)) return; P.glCarried += q * _crfN(L.unitCost) * (1 - f); P.qtyGap += q * (1 / f - 1); });
+  // §7.2 negnet: ล็อตบวกที่เคยหักล้าง NEG ที่อยู่ในแผน (สินค้า/สาขา/คลังเดียวกัน) แต่ตัวมันไม่อยู่ในแผน → negNetCost × f2 + negPriceDiff ใหม่
+  const nk = (L) => L.itemId + '|' + (L.branch || '') + '|' + (L.locId || '');
+  const negIdx = new Map();
+  layers.forEach(L => { if(L && L.id && _crfIsNeg(L) && rows.has(L.id)){ const k = nk(L); const a = negIdx.get(k); if(a) a.push(L); else negIdx.set(k, [L]); } });
+  // CRF2 review รอบ 2 (should_fix 2): จับคู่ NEG ด้วยราคาที่หักล้างจริง (negNetCost ÷ nettedQty) — เลือก NEG ในแผนที่ราคาเดิมใกล้สุด (log)
+  //   ใช้ f2 เฉพาะเมื่อราคาหักล้างเฉลี่ย "อยู่สเกลเดิม" ของ NEG คู่ (_crfNear old/new) · ไม่ตรง (เช่น หักล้าง NEG ราคาถูกอยู่แล้ว) = ไม่ปรับ + ตามไม่ได้ + P.negnetMismatch (preflight)
+  const negPair = (L) => {
+    const a = negIdx.get(nk(L)); if(!a) return null;
+    const nq = _crfN(L.nettedQty), avg = nq > 0 ? _crfN(L.negNetCost) / nq : 0;
+    let best = null, bd = Infinity;
+    for(const x of a){ if(x.id === L.id) continue; const r = rows.get(x.id); if(!r || !(r.oldUc > 0)) continue;
+      const dd = avg > 0 ? Math.abs(Math.log(avg / r.oldUc)) : 0; if(dd < bd){ bd = dd; best = r; } }
+    if(!best) return null;
+    const f2 = best.newUc / best.oldUc;
+    return { nn:best, f2, avg, match:_crfSame(f2, 1) || _crfNear(avg, best.oldUc, best.newUc) };
+  };
+  const negF2 = (L) => { const p = negPair(L); return p && p.match ? p.f2 : null; };
+  P.negnetMismatch = [];
+  layers.forEach(L => {
+    if(!L || !L.id || _crfIsNeg(L) || !(_crfN(L.nettedQty) > 0)) return;
+    const inRows = rows.has(L.id);
+    if(inRows && L.negDiffBooked) return;
+    const pr = negPair(L); if(!pr || _crfSame(pr.f2, 1)) return;
+    if(!pr.match){
+      P.negnetMismatch.push({ layerId:L.id, itemId:L.itemId, lot:L.lot || '', inRows, nettedQty:_crfN(L.nettedQty), negNetCost:_crfN(L.negNetCost), avgNetUc:Number(pr.avg.toPrecision(9)),
+        negLayerId:pr.nn.layerId, negOldUc:pr.nn.oldUc, negNewUc:Number(pr.nn.newUc.toPrecision(9)) });
+      P.untraceable.push({ itemId:L.itemId, ref:'ล็อต ' + (L.lot || L.id), layerId:L.id,
+        reason:'เคยหักล้างสต๊อกติดลบ แต่ราคาที่หักล้าง (เฉลี่ย ' + pr.avg.toFixed(2) + '/หน่วย) ไม่ตรงราคาเดิมของ NEG ที่แก้ (' + pr.nn.oldUc.toFixed(2) + ') — ไม่ปรับผลต่าง NEG ตรวจเอง' + (inRows ? ' (ต้นทุนล็อตแก้แล้ว)' : '') });
+      return;
+    }
+    if(inRows) return;
+    if(L.negDiffBooked){ P.untraceable.push({ itemId:L.itemId, ref:'ล็อต ' + (L.lot || L.id), layerId:L.id, reason:'ล้างสต๊อกติดลบที่ต้นทุนเกิน และลงบัญชีผลต่าง NEG แล้ว — JE ต้องตรวจเอง' }); return; }
+    P.negnet.push({ layerId:L.id, itemId:L.itemId, lot:L.lot || '', f2:pr.f2 });
+  });
   P.lots = [...rows.values()].sort((a, b) => a.level - b.level || String(a.itemId).localeCompare(String(b.itemId)) || String(a.date).localeCompare(String(b.date)) || String(a.layerId).localeCompare(String(b.layerId)));
   // สรุปต่อสินค้า + costPrice (สินค้าต้นเหตุเท่านั้น: ถ้ายังอยู่สเกลผิด → × factor)
   const byItem = new Map();
   P.lots.forEach(r => { const x = byItem.get(r.itemId) || { itemId:r.itemId, level:r.level, lots:0, before:0, after:0 }; x.lots++; x.before += r.before; x.after += r.after; byItem.set(r.itemId, x); });
   if(!byItem.has(itemId)) byItem.set(itemId, { itemId, level:0, lots:0, before:0, after:0 });
   P.items = [...byItem.values()].sort((a, b) => a.level - b.level).map(x => { const ii = items.find(y => y && y.id === x.itemId) || {};
-    const cp = _crfN(ii.costPrice), cpNew = x.itemId === itemId && srcInfl(cp) ? Number((cp * f).toFixed(6)) : null;
-    return { ...x, code:ii.code || '', name:ii.name || '', costPriceOld:cp, costPriceNew:cpNew }; });
+    const cp = _crfN(ii.costPrice);
+    return { ...x, code:ii.code || '', name:ii.name || '', costPriceOld:cp, costPriceNew:x.itemId === itemId ? cpNew : null }; });
   P.lots.forEach(r => { P.totals.before += r.before; P.totals.after += r.after; });
+  const OP = [...T.oplans.values()];
+  P.orders = OP.map(x => ({ orderId:x.o.id, orderNumber:x.o.orderNumber || x.o.id, status:x.o.status || '', groups:x.groups.length, outs:x.groups.reduce((t, g) => t + g.outs.length, 0),
+    level:x.groups.reduce((t, g) => Math.max(t, g.level), 1), ...(x.lotsOnly ? { lotsOnly:true } : {}) }));
   P.sig = _crfHash([String(f), ...P.lots.map(r => r.layerId + ':' + r.newUc.toPrecision(9)),
-    ...P.transit.map(t => t.toId + '#' + t.lineIdx), ...P.jes.map(j => j.jeId + ':' + j.over.toFixed(2))].join('|'));
-  P.ok = P.lots.length > 0 || P.items.some(x => x.costPriceNew != null);
-  if(!P.ok) P.deny = 'ไม่พบล็อตที่ต้นทุนผิดสเกล';
-  else if(P.blockers.length){   // UAT M2
-    const refs = [...new Set(P.blockers.map(b => b.ref.split(' · ')[0]))];
-    P.ok = false; P.deny = 'ใบผลิตยังไม่ปิด ตัดวัตถุดิบต้นทุนเกินไปแล้ว: ' + refs.join(', ') + ' — ให้ไลน์รับผลผลิต/ปิดใบ ' + refs.join(', ') + ' ก่อน แล้วค่อยกดแก้ (แก้ได้ครั้งเดียว)';
+    ...P.transit.map(t => t.toId + '#' + t.lineIdx), ...P.jes.map(j => j.jeId + ':' + j.over.toFixed(2)),
+    ...OP.map(x => 'o:' + x.o.id + ':' + x.groups.map(g => g.phi.toPrecision(9)).join(',')), ...P.issues.map(x => 'mi:' + x.miId),
+    ...P.negnet.map(x => 'nn:' + x.layerId + ':' + x.f2.toPrecision(9)), ...P.mvIds.map(x => 'mv:' + x)].join('|'));
+  // ───── หน่วยงาน (§3.2) + ตัวสร้างใบหลังแก้ (ใช้ร่วมแผน/reducer) ─────
+  const rowFix = (L) => { const r = rows.get(L.id);
+    const nq = _crfN(L.nettedQty); let nf = {};
+    // verify 2 (CRF1): ล็อตที่เคยล้างสต๊อกติดลบ (nettedQty) และยังไม่ลงบัญชีผลต่าง → negPriceDiff ใหม่ @ต้นทุนที่ถูก · negNetCost × f2 เมื่อ NEG คู่ถูกแก้ด้วย
+    if(nq > 0 && !L.negDiffBooked){ const f2 = negF2(L) || 1, nc0 = _crfN(L.negNetCost), nc = Number((nc0 * f2).toFixed(2)), pd = Number((nq * r.newUc - nc).toFixed(2));
+      nf = { negPriceDiff:pd, negPriceDiffFrom:_crfN(L.negPriceDiff), ...(nc !== nc0 ? { negNetCost:nc, negNetCostFrom:nc0 } : {}), crfNeg:runId }; }
+    return { ...L, unitCost:r.newUc, ...(L.totalCost != null ? { totalCost:_crfN(L.qty) * r.newUc } : {}), costRebaseId:runId, costRebaseFrom:r.oldUc,
+      costRebaseK:r.oldUc > 0 ? r.newUc / r.oldUc : 1, ...nf }; };
+  const lotDoc = (id) => { const L = LBY.get(id); return L && rows.has(id) ? { c:'fifoLayers', id, doc:rowFix(L) } : null; };
+  // op.stored (CRF2 review S2) = ใบที่ประทับแล้ว: แก้เฉพาะกิจกรรมหลังแก้ (ใบจริง o0 · บรรทัด/ใบรับที่ไม่มี crfFrom · batch ของ group หลังแก้) + ต่อท้าย group
+  const buildOrder = (op) => {
+    const post = !!op.stored, o = post ? op.o0 : op.o, gl = post ? op.post : op.groups;
+    const outs = new Set(gl.flatMap(g => g.outs)), pb = post ? new Set(gl.map(g => g.b)) : null;
+    let dAM = 0, dAC = 0;
+    const consumptions = (o.consumptions || []).map(c => {
+      if(!c || c.reversedAt || isWaste(c) || (pb && !pb.has(c.batchSeq == null ? null : c.batchSeq))) return c;
+      let cc = false;
+      const lines = (c.lines || []).map(l => {
+        if(!l || l.skipped || !aff.has(l.itemId) || l.crfFrom) return l;
+        const ps = lineParts(l), r = overOf(l.itemId, l.baseQty, l.cost, ps.length ? ps : null);
+        if(!(r.over > 1e-12)) return l;
+        cc = true;
+        const parts = (l.parts || []).map(p => { if(!p) return p; const x = nuOf(l.itemId, p.unitCost); return x ? { ...p, unitCost:x.nu } : p; });
+        return { ...l, parts, cost:_crfN(l.cost) - r.over, crfFrom:{ cost:l.cost, parts:(l.parts || []).map(p => p ? p.unitCost : null) } };
+      });
+      return cc ? { ...c, lines } : c;
+    });
+    const aml = (o.actualMaterialLots || []).map(x => { if(!x || x.crfFrom) return x; const r = nuOf(x.itemId, x.unitCost); if(!r) return x;
+      const d = _crfN(x.qty) * (_crfN(x.unitCost) - r.nu); dAM += d;
+      return { ...x, unitCost:r.nu, ...(x.subtotal != null ? { subtotal:_crfN(x.subtotal) - d } : {}), crfFrom:{ uc:x.unitCost, ...(x.subtotal != null ? { sub:x.subtotal } : {}) } }; });
+    const kOfL = (lid) => { const r = rows.get(lid); return r && r.oldUc > 0 ? r.newUc / r.oldUc : null; };
+    const lotK = new Map();
+    const fgr = (o.fgReceipts || []).map(x => { if(!x || !x.layerId || !outs.has(x.layerId) || 'crfFrom' in x) return x; const k = kOfL(x.layerId); if(k == null) return x;
+      lotK.set(String(x.itemId) + '|' + String(x.lot), k); return { ...x, unitCost:_crfN(x.unitCost) * k, crfFrom:x.unitCost }; });
+    const afc = (o.actualFgCosts || []).map(x => { const k = x && !('crfFrom' in x) && lotK.get(String(x.fgItemId) + '|' + String(x.lot)); if(k == null) return x;
+      const nu = _crfN(x.unitCost) * k; dAC += _crfN(x.qty) * (_crfN(x.unitCost) - nu); return { ...x, unitCost:nu, crfFrom:x.unitCost }; });
+    const mkG = (g) => ({ b:g.b, A:g.A, X:g.X, over:g.over, phi:g.phi, lv:g.level, ...(g.approx ? { approx:true } : {}), outs:g.outs.slice(), ...(g.post ? { post:true } : {}) });
+    const from = {};
+    if('actualMaterialCost' in o) from.actualMaterialCost = o.actualMaterialCost;
+    if('actualCostAllocated' in o) from.actualCostAllocated = o.actualCostAllocated;
+    return { ...o, ...(o.consumptions ? { consumptions } : {}), ...(o.actualMaterialLots ? { actualMaterialLots:aml } : {}), ...(o.fgReceipts ? { fgReceipts:fgr } : {}),
+      ...(o.actualFgCosts ? { actualFgCosts:afc } : {}), ...('actualMaterialCost' in o ? { actualMaterialCost:_crfN(o.actualMaterialCost) - dAM } : {}),
+      ...('actualCostAllocated' in o ? { actualCostAllocated:_crfN(o.actualCostAllocated) - dAC } : {}),
+      crf:post ? { ...o.crf, groups:[...(o.crf.groups || []), ...gl.map(mkG)] } : { id:runId, groups:gl.map(mkG), from } };
+  };
+  const buildMi = (mi) => {
+    let tot = 0;
+    const lines = (mi.items || []).map(l => {
+      if(!l) return l;
+      if(aff.has(l.itemId)){
+        let lc = false;
+        const lots = (l.lots || []).map(b => { const r = b && nuOf(l.itemId, b.unitCost); if(!r) return b; lc = true; return { ...b, unitCost:r.nu }; });
+        if(lc){
+          // ปัดแบบ ADD_QUICK_ISSUE: cost 2 ตำแหน่ง · unitCost = ต้นทุนดิบ ÷ baseQty 4 ตำแหน่ง (VOID_QUICK_ISSUE คืน @ unitCost)
+          const raw = lots.reduce((t, b) => t + _crfN(b && b.qty) * _crfN(b && b.unitCost), 0), cost = Number(raw.toFixed(2)); tot += raw;
+          return { ...l, lots, cost, lineCost:cost, unitCost:_crfN(l.baseQty) > 0 ? Number((raw / _crfN(l.baseQty)).toFixed(4)) : 0,
+            crfFrom:{ unitCost:l.unitCost, cost:l.cost, ...('lineCost' in l ? { lineCost:l.lineCost } : {}), lots:(l.lots || []).map(b => b ? b.unitCost : null) } };
+        }
+      }
+      tot += _crfN(l.cost); return l;
+    });
+    return { ...mi, items:lines, totalCost:Number(tot.toFixed(2)), crf:{ id:runId, from:{ totalCost:mi.totalCost } } };
+  };
+  const buildTo = (to, tl0) => ({ ...to, lines:(to.lines || []).map((tl, li) => { const t = tl0.find(x => x.lineIdx === li); if(!t) return tl;
+    const bd = (tl.breakdown || []).map((b, bi) => { const pc = t.pieces.find(p => p.i === bi); if(!pc) return b;
+      return { ...b, unitCost:pc.nu, ...(b.subtotal != null ? { subtotal:_crfN(b.qty) * pc.nu } : {}) }; });
+    return { ...tl, ...(tl.breakdown ? { breakdown:bd } : {}), ...(t.lineUc ? { unitCost:t.lineUc.nu } : {}),
+      crf:{ id:runId, from:{ unitCost:tl.unitCost, bd:(tl.breakdown || []).map(b => b ? b.unitCost : null) } } }; }) });
+  const U = [], UK = new Set();
+  const mkU = (key, kind, level, done, refs, build) => { if(UK.has(key)) return; UK.add(key); U.push({ key, kind, level, done:!!done, refs, build }); };
+  mkU('start', 'start', 0, !!run, [], () => []);
+  const MVBY = new Map((S.movements || []).filter(m => m && m.id).map(m => [m.id, m]));
+  P.mvIds.forEach(id => { const m = MVBY.get(id); if(!m) return;
+    mkU('mv:' + id, 'mv', 0, DONE && DONE.mv.has(id), [m], () => [{ c:'movements', id, doc:{ ...m, crf:{ id:runId } } }]); });
+  // CRF2 review N4: run CRF1 เก่า (เช่น แฮม) กันยกเลิกปรับด้วย al_crf_.mvIds อย่างเดียว (auditLog มีเพดาน) → ประทับ m.crf = run เดิม (back:true) ไปพร้อมรอบนี้
+  //   ไม่เข้า P.sig · ใบที่มีตราแล้วไม่ขึ้นอีก · ไม่นับเป็นงานแก้ (P.ok)
+  P.backstamp = 0;
+  (S.auditLog || []).forEach(x => {
+    if(!x || x.type !== 'cost_rebase_fix' || !Array.isArray(x.mvIds) || !x.mvIds.length || x.id === 'al_crf_' + _crfSan(runId)) return;
+    const rid = String(x.id || '').replace(/^al_crf_/, '');
+    x.mvIds.forEach(id => { const m = MVBY.get(id); if(!m || m.crf || UK.has('mvb:' + id)) return; P.backstamp++;
+      mkU('mvb:' + id, 'mvb', 0, false, [m], () => [{ c:'movements', id, doc:{ ...m, crf:{ id:rid, back:true } } }]); });
+  });
+  const MIBY = new Map((S.materialIssues || []).filter(x => x && x.id).map(x => [x.id, x]));
+  P.issues.forEach(x => { const mi = MIBY.get(x.miId); if(!mi) return;
+    mkU('mi:' + x.miId, 'mi', 0, DONE && DONE.mi.has(x.miId), [mi], () => [{ c:'materialIssues', id:mi.id, doc:buildMi(mi) }]); });
+  const TOBY = new Map(); P.transit.forEach(t => { const a = TOBY.get(t.toId); if(a) a.push(t); else TOBY.set(t.toId, [t]); });
+  TOBY.forEach((tl0, toId) => { const to = (S.transferOrders || []).find(x => x && x.id === toId); if(!to) return;
+    mkU('to:' + toId, 'to', 0, DONE && tl0.every(t => DONE.to.has(toId + '#' + t.lineIdx)), [to], () => [{ c:'transferOrders', id:toId, doc:buildTo(to, tl0) }]); });
+  P.negnet.forEach(x => { const L = LBY.get(x.layerId); if(!L) return;
+    mkU('negnet:' + x.layerId, 'negnet', 0, DONE && DONE.neg.has(x.layerId), [L], () => { const nq = _crfN(L.nettedQty), nc0 = _crfN(L.negNetCost), nc = Number((nc0 * x.f2).toFixed(2));
+      return [{ c:'fifoLayers', id:L.id, doc:{ ...L, negNetCost:nc, negPriceDiff:Number((nq * _crfN(L.unitCost) - nc).toFixed(2)), negNetCostFrom:nc0, negPriceDiffFrom:_crfN(L.negPriceDiff), costRebaseNegId:runId } }]; }); });
+  // CRF2 review รอบ 2 (should_fix 3): ประทับบรรทัดใบกำกับ/ขายหน้าร้านที่อยู่ใน P.salesCogs → l.crf = { id, k } (k = ต้นทุนที่ถูก ÷ cogs)
+  //   VOID_SALES_INV / VOID_SALES_LIGHT / แก้จำนวนใบกำกับ (planSiEdit) ปฏิเสธเมื่อเจอตรา (คืนล็อต @cogs เดิม = ต้นทุนเกินกลับเข้าสต๊อก + JE กลับซ้ำ)
+  //   หน่วยละ 1 ใบ (ops 1) · ใบที่ทุกบรรทัดในรายการมีตราแล้ว (run ใด ๆ) = เสร็จ · ไม่เข้า P.sig (รายงาน)
+  { const SCD = new Map();
+    P.salesCogs.forEach(x => { const k = x.kind + ':' + x.docId; const a = SCD.get(k); if(a) a.push(x); else SCD.set(k, [x]); });
+    const SIBY = new Map((S.salesInvoices || []).filter(x => x && x.id).map(x => [x.id, x])), SLBY = new Map((S.salesLight || []).filter(x => x && x.id).map(x => [x.id, x]));
+    SCD.forEach((rs, k) => { const si = rs[0].kind === 'si', doc = (si ? SIBY : SLBY).get(rs[0].docId); if(!doc) return;
+      const want = new Map(rs.map(x => [x.lineIdx, x.cogs > 0 ? Number((x.estCorrect / x.cogs).toPrecision(9)) : 1]));
+      const done = rs.every(x => { const l = (doc.lines || [])[x.lineIdx]; return !!(l && l.crf && l.crf.id); });
+      mkU('sc:' + k, 'sc', 0, done, [doc], () => [{ c:si ? 'salesInvoices' : 'salesLight', id:doc.id,
+        doc:{ ...doc, lines:(doc.lines || []).map((l, li) => !l || !want.has(li) || (l.crf && l.crf.id) ? l : { ...l, crf:{ id:runId, k:want.get(li) } }) } }]); }); }
+  // ล็อตต่อหน่วย: ผลผลิตอยู่กับบันทึกของมัน (หน่วยแรกที่พบ) · ที่เหลือเป็นหน่วยล็อตเดี่ยว
+  const lotUnit = new Map();
+  T.recs.forEach(r => (r.outputs || []).forEach(id => { if(rows.has(id) && !lotUnit.has(id)) lotUnit.set(id, r.unit); }));
+  const lotsOf = new Map(); lotUnit.forEach((uk, id) => { const a = lotsOf.get(uk); if(a) a.push(id); else lotsOf.set(uk, [id]); });
+  const lotU = (r) => { const L = LBY.get(r.layerId); if(!L) return;
+    mkU((r.kind === 'negbom' ? 'negbom:' : 'lot:') + r.layerId, r.kind === 'negbom' ? 'negbom' : 'lot', r.level, DONE && DONE.lots.has(r.layerId), [L], () => [lotDoc(r.layerId)]); };
+  const srcIds = new Set(srcRows.map(x => x[0].id));
+  P.lots.filter(r => srcIds.has(r.layerId) && !lotUnit.has(r.layerId)).forEach(lotU);
+  const WBY = new Map((S.weighLogs || []).filter(Boolean).map(w => [_crfWKey(w), w]));
+  const recU = new Map();   // unit → ระดับ
+  T.recs.forEach(r => recU.set(r.unit, Math.max(recU.get(r.unit) || 1, r.level)));
+  OP.forEach(x => { if(!recU.has('o:' + x.o.id)) recU.set('o:' + x.o.id, 1); });
+  let maxLv = 0; P.lots.forEach(r => { maxLv = Math.max(maxLv, r.level); }); recU.forEach(v => { maxLv = Math.max(maxLv, v); });
+  const outDocs = (uk) => (lotsOf.get(uk) || []).map(lotDoc).filter(Boolean);
+  const outRefs = (uk) => (lotsOf.get(uk) || []).map(id => LBY.get(id)).filter(Boolean);
+  for(let lv = 1; lv <= maxLv; lv++){
+    T.recs.forEach(r => { if(r.kind !== 'weigh' || recU.get(r.unit) !== lv || UK.has(r.unit)) return;
+      const w = WBY.get(r.key); if(!w) return;
+      mkU(r.unit, 'w', lv, DONE && DONE.w.has(r.key), [w, ...outRefs(r.unit)],
+        () => [{ c:'weighLogs', id:r.key, doc:{ ...w, stock:{ ...w.stock, costRebase:{ id:runId, lines:r.kFix } } } }, ...outDocs(r.unit)]); });
+    OP.forEach(x => { const uk = 'o:' + x.o.id; if(recU.get(uk) !== lv) return;
+      // CRF2 review S2: ใบที่ประทับแล้ว = เสร็จ เว้นมีกิจกรรมหลังแก้ (ลงใบจริง + ล็อตรับของ group หลังแก้เท่านั้น)
+      if(x.stored){ const po = x.post.flatMap(g => g.outs);
+        mkU(uk, 'o', lv, !x.post.length, [x.o0, ...po.map(id => LBY.get(id)).filter(Boolean)], () => [{ c:'productionOrders', id:x.o.id, doc:buildOrder(x) }, ...po.map(lotDoc).filter(Boolean)]); return; }
+      mkU(uk, 'o', lv, DONE && DONE.o.has(x.o.id), [x.o, ...outRefs(uk)], () => [{ c:'productionOrders', id:x.o.id, doc:buildOrder(x) }, ...outDocs(uk)]); });
+    P.lots.forEach(r => { if(r.level === lv && r.kind === 'negbom') lotU(r); });
+    P.lots.forEach(r => { if(r.level === lv && r.kind !== 'negbom' && !srcIds.has(r.layerId) && !lotUnit.has(r.layerId)) lotU(r); });
   }
+  P.unitsTotal = U.length;
+  const pend = U.filter(u => !u.done);
+  P.unitsDone = U.length - pend.length;
+  P.units = pend.map(u => ({ key:u.key, kind:u.kind, level:u.level, docs:u.refs.length }));
+  P.lotsDone = DONE ? P.lots.filter(r => DONE.lots.has(r.layerId)).length : 0;
+  P.ok = (U.filter(u => u.kind !== 'mvb' && u.kind !== 'sc').length > 1 || cpNew != null) && !P.deny;
+  if(!P.ok){ P.deny = P.deny || 'ไม่พบล็อตที่ต้นทุนผิดสเกล'; return P; }
+  // ───── ตัดรอบ (§3.3) ─────
+  const batch = P.batchesDone + 1;
+  const jeTick = run ? [] : [...new Set((Array.isArray(opts.jeIds) ? opts.jeIds : []).filter(id => P.jes.some(j => j.jeId === id)))];
+  // review S4: รอบ 1 เก็บรายการตามไม่ได้ (≤ 200) ใน run บนใบสินค้า · รอบสุดท้าย al_crf_ รวมรายการตอนเริ่ม + ตอนจบ (+ ต้นทุนขาย M1)
+  const untB = (_crfJson(P.untraceable.slice(0, 200).map(crfUntRow)) || '').length, scB = (_crfJson(P.salesCogs.slice(0, 200)) || '').length;
+  const pcB = (_crfJson(P.posCogs.slice(0, 200)) || '').length + (_crfJson(P.negnetMismatch.slice(0, 200)) || '').length + (_crfJson(P.costPriceSuspect.slice(0, 50)) || '').length;   // review รอบ 2: al_crf_ เก็บเพิ่ม
+  const baseOps = 2 + jeTick.length, baseBytes = _crfSzOf(it0) + 1200 + 4096 + jeTick.length * 3000 + (run ? 0 : untB), FINAL_B = 65536 + 2 * untB + scB + pcB;
+  let ops = baseOps, bytes = baseBytes;
+  const take = [], parts = [];
+  for(const u of pend){
+    const docs = u.build().filter(Boolean);
+    let ub = 0; const js = docs.map(d => { const j = _crfJson(d.doc); ub += 64 + (j == null ? 1024 : j.length); return d.c + '/' + d.id + '=' + (j || ''); });
+    if(docs.length > CRF_UNIT_MAX_OPS || ub > CRF_UNIT_MAX_BYTES){ P.ok = false; P.deny = 'หน่วยงานใหญ่เกินส่งครั้งเดียว: ' + u.key + ' (' + docs.length + ' ใบ · ' + Math.round(ub / 1024) + ' KB) — ติดต่อผู้ดูแลระบบ'; return P; }
+    if(take.length && (ops + docs.length > CRF_BATCH_OPS || bytes + ub > CRF_BATCH_BYTES)) break;
+    take.push({ u, ops:docs.length, bytes:ub, docs }); ops += docs.length; bytes += ub; parts.push(u.key + '\u0002' + js.join('\u0001'));
+  }
+  let final = take.length === pend.length;
+  if(final && take.length > 1 && (ops + 1 > CRF_BATCH_OPS || bytes + FINAL_B > CRF_BATCH_BYTES)){ const x = take.pop(); parts.pop(); ops -= x.ops; bytes -= x.bytes; final = false; }
+  if(final){ ops += 1; bytes += FINAL_B; }
+  const keys = take.map(x => x.u.key);
+  P.next = { batch, keys:keys.length ? keys : ['final'], ops, bytes, final, jeIds:jeTick,
+    sig:_crfHash([runId, String(batch), keys.join(','), jeTick.join(','), String(f), ...parts].join('|')) };
+  // ประมาณจำนวนรอบที่เหลือ (แสดงผล): หน่วยค้างที่เหลือ ตัดด้วยงบเดียวกัน (ขนาดจากใบเดิม + ตรา)
+  let nb = 1, o2 = baseOps, b2 = baseBytes;
+  pend.slice(take.length).forEach(u => { const uo = u.refs.length, ub = u.refs.reduce((t, d) => t + _crfSzOf(d) + 160, 0);
+    if(o2 > baseOps && (o2 + uo > CRF_BATCH_OPS || b2 + ub > CRF_BATCH_BYTES)){ nb++; o2 = baseOps; b2 = baseBytes; }
+    o2 += uo; b2 += ub; });
+  P.batchesLeft = pend.length > take.length ? nb + 1 : 1;
+  // reducer ใช้ตัวสร้างใบตัวเดียวกับแผน (ห้ามคิดซ้ำนอกแผน)
+  Object.defineProperty(P, '_docs', { value:take.flatMap(x => x.docs), enumerable:false });
   return P;
+}
+// 🧮 CRF2 review รอบ 2 (should_fix 1 & 5): ตรวจก่อนรันบนจริง — อ่านอย่างเดียว (ไม่ dispatch) · เรียกจาก console: ERP.crfPreflight(state, itemId)
+//   salesCogs/posCogs = ต้นทุนขายเกินที่ต้องลง JE เอง · negnetMismatch = ล็อตหักล้าง NEG ราคาไม่ตรง (ไม่ปรับ) · costPriceSuspect = costPrice ปลายทางสเกลเดิม
+//   weighWindowStart = ผลชั่งเก่าสุดที่ยังอยู่ใน state (ต้อง ≤ inflSince ไม่งั้นผลชั่งช่วงแรกหลุดเพดาน ตามรอยไม่ได้) · stampedWeigh = ผลชั่งที่มีตรา costRebase แล้ว · rtvCount = RTV ของสินค้าต้นเหตุ
+function crfPreflight(state, itemId, opts){
+  const S = state || {}, P = costRebasePlan(S, itemId, { runId:'crf_preflight', ...(opts || {}) });
+  const ws = (S.weighLogs || []).map(w => Number(w && w.ts) || 0).filter(x => x > 0);
+  const wMin = ws.length ? Math.min(...ws) : 0;
+  const weighWindowStart = wMin ? bkkYmd(wMin) : '';
+  const stamped = (S.weighLogs || []).filter(w => w && w.stock && w.stock.costRebase && w.stock.costRebase.id);
+  const affIds = new Set((P.items || []).map(x => x.itemId));
+  const rtvs = (S.returns || []).filter(r => r && !r.voided && r.rtvStatus !== 'cancelled' && (r.lines || []).some(l => l && l.itemId === itemId));
+  const rtvAff = (S.returns || []).filter(r => r && !r.voided && r.rtvStatus !== 'cancelled' && (r.lines || []).some(l => l && l.itemId !== itemId && affIds.has(l.itemId)));
+  return { itemId, ok:!!P.ok, deny:P.deny || null, alreadyFixed:!!P.alreadyFixed, mode:P.mode, factor:P.factor, inflSince:P.inflSince || '',
+    lots:(P.lots || []).length, unitsTotal:P.unitsTotal || 0, batchesLeft:P.batchesLeft || 0, untraceable:(P.untraceable || []).length,
+    salesCogs:P.salesCogs || [], salesCogsOver:P.salesCogsOver || 0, posCogs:P.posCogs || [], posCogsOver:P.posCogsOver || 0,
+    negnetMismatch:P.negnetMismatch || [], costPriceSuspect:P.costPriceSuspect || [],
+    weighWindowStart, weighWindowOk:!P.inflSince || !weighWindowStart || weighWindowStart <= P.inflSince, weighLogs:ws.length,
+    stampedWeigh:stamped.length, stampedWeighRuns:[...new Set(stamped.map(w => w.stock.costRebase.id))],
+    rtvCount:rtvs.length, rtvDocs:rtvs.map(r => r.rtvNumber || r.id).slice(0, 50), rtvAffected:rtvAff.length };
 }
 // แถวสดใน state.users ของผู้ใช้นี้ ถ้าเป็นผู้มีอำนาจสูงสุด และสวิตช์เปิด · ไม่งั้น null (ไม่เชื่อ role จาก currentUser/payload)
 function gmSelfUser(state, username){
@@ -23276,7 +23830,7 @@ Object.assign(global.ERP, {
   invVatAdjusted, pendingInvChangeReq,
   APPROVAL_BUILTIN_RULES, APPROVAL_FAIL_CLOSED, effectiveApprovalRules, approvalBuiltinRule, approvalRuleLoosening, approvalSeedRule, UNDO_POLICY_ACTIONS, payRefsInv, invEverPaid, invUndoFacts, undoPolicy, reverseAdjAmount, reverseAdjOriginDeny, isBuyLayer, invUsedDepositOrCredit, invRtvLinked, whtCertIssued, invVatEarlierMonth, invUndoGrIds, rtvRebillEligible, rtvRebillLiveInvs,   // 🆕 UNDO_PRINCIPLE · RTB1
   invUndoExcluded, invUndoGateRow, invUndoGateFlip, invEarliestDate, invTaxMonthMove, invFieldTh, ymThShort,   // 🆕 UNDO_FIELD_GUARD G5/G6 + UAT
-   approvalStableJson:_apStable, poApproveDeny, poSelfApproved, poSelfBy, SELF_APPROVE_PERM, SELF_APPROVE_GROUPS, SELF_APPROVE_PO_CAP, SELF_APPROVE_PO_CAP_MSG, selfApprovePoCapOf, selfApprovePoCapMsg, selfCapSelfEditOk, selfApproveCapMsgFor, selfApprovePoCapped, poCapAmount, selfApproveReqPoTotal, selfApproveReqCapped, selfApproveDenyTail, SELF_APPROVE_STOCK_ACTIONS, SELF_APPROVE_NEVER, selfApproveKind, selfApproveUser, selfApproveReqUser, selfApproveHint, SELF_APPROVE_LABEL, PERM_NO_WILDCARD, gmSelfPolicyOn, isTopAuthority, canOverrideAdjCost, costRebasePlan, costRebaseEvidence, gmSelfUser, invNeedsTwoEye, gmSelfBlockReason, approvalStaleReason, APPROVAL_DUP_KEYS, approvalDupKey, approvalDupSig, approvalDupOpen, approvalDupOpenAll, approvalReqTag, approvalDupTwinDone, approvalGroupDups, approvalDupGroups:approvalGroupDups, approvalDupKin, approvalDupTwinRejected, approvalDupPriorIds, approvalDupOpenLive, approvalGroupCount, approvalDupHiddenIds, APPROVAL_LOCK_KEYS, approvalLockKeys, approvalLockIndex, approvalPendingFor, approvalPendingLive, approvalLockConflict, approvalLockOpenAll, approvalGroupKey, approvalHeads, approvalLockPriorIds, approvalKeysMeet:_apqKeysMeet, approvalPrimKeys, approvalSameDoc, APQ_SECONDARY, APQ_PETTY_FUND_KEY, supMemoNoKey,   /* 🆕 APQ (+ verify 20 พ.ย.) */ grDateEditTargets, grDateEditJeBlock, grDateEditFixedDeny, grDateEditDeny, grDateEditWarn, grDateEditWarnList, pendingGrDateReq, PO_PAYMODE_LABEL, poPaymodeOf, poPaymodeDeny, pendingPoPaymodeReq, APPROVAL_EXTRA_PERM, approvalExtraPermOk, approvalAdminBlocked, APPROVAL_NO_ADMIN_HI, approvalCanDecide, approvalStuckStep, approvalPredeployCheck, approvalMergeSteps, approvalUserCanDecide,   // 🆕 APPROVAL ขั้น 1
+   approvalStableJson:_apStable, poApproveDeny, poSelfApproved, poSelfBy, SELF_APPROVE_PERM, SELF_APPROVE_GROUPS, SELF_APPROVE_PO_CAP, SELF_APPROVE_PO_CAP_MSG, selfApprovePoCapOf, selfApprovePoCapMsg, selfCapSelfEditOk, selfApproveCapMsgFor, selfApprovePoCapped, poCapAmount, selfApproveReqPoTotal, selfApproveReqCapped, selfApproveDenyTail, SELF_APPROVE_STOCK_ACTIONS, SELF_APPROVE_NEVER, selfApproveKind, selfApproveUser, selfApproveReqUser, selfApproveHint, SELF_APPROVE_LABEL, PERM_NO_WILDCARD, gmSelfPolicyOn, isTopAuthority, canOverrideAdjCost, costRebasePlan, crfPreflight, costRebaseEvidence, crfDocCost, crfUntRow, crfUntKey, CRF_BATCH_OPS, CRF_BATCH_BYTES, CRF_UNIT_MAX_OPS, CRF_UNIT_MAX_BYTES, /* 🧮 CRF2 */ gmSelfUser, invNeedsTwoEye, gmSelfBlockReason, approvalStaleReason, APPROVAL_DUP_KEYS, approvalDupKey, approvalDupSig, approvalDupOpen, approvalDupOpenAll, approvalReqTag, approvalDupTwinDone, approvalGroupDups, approvalDupGroups:approvalGroupDups, approvalDupKin, approvalDupTwinRejected, approvalDupPriorIds, approvalDupOpenLive, approvalGroupCount, approvalDupHiddenIds, APPROVAL_LOCK_KEYS, approvalLockKeys, approvalLockIndex, approvalPendingFor, approvalPendingLive, approvalLockConflict, approvalLockOpenAll, approvalGroupKey, approvalHeads, approvalLockPriorIds, approvalKeysMeet:_apqKeysMeet, approvalPrimKeys, approvalSameDoc, APQ_SECONDARY, APQ_PETTY_FUND_KEY, supMemoNoKey,   /* 🆕 APQ (+ verify 20 พ.ย.) */ grDateEditTargets, grDateEditJeBlock, grDateEditFixedDeny, grDateEditDeny, grDateEditWarn, grDateEditWarnList, pendingGrDateReq, PO_PAYMODE_LABEL, poPaymodeOf, poPaymodeDeny, pendingPoPaymodeReq, APPROVAL_EXTRA_PERM, approvalExtraPermOk, approvalAdminBlocked, APPROVAL_NO_ADMIN_HI, approvalCanDecide, approvalStuckStep, approvalPredeployCheck, approvalMergeSteps, approvalUserCanDecide,   // 🆕 APPROVAL ขั้น 1
 });
 
 
@@ -38060,6 +38614,34 @@ function _intraShipOut(s, o){
 }
 // ก้อนของบรรทัด TO (ตามลำดับที่ตัด) · ส่วนที่ breakdown ไม่ครอบ (ใบเก่าที่ต้นทางติดลบตอนส่ง) = ก้อนต้นทุนเฉลี่ยของบรรทัด
 // 🆕 COST_FORGE_GUARD (UAT สถาปัตย์/บัญชี): TO นี้คืนส่วนขาดเข้าต้นทางไปแล้ว — ประทับ shortReturnedAt · มี movement คืน (ทางใหม่ mv_toret_ / ทางเดิมก่อน deploy transfer_return ref = เลข TO)
+// 🧮 CRF2 §2 (กันทับ): สินค้าใน state (prev) → ค่าที่จะบันทึก (n · แก้ในที่) — costRebase/costRebaseRun เอาจาก prev เสมอ
+//   มีงานแก้ (run/แก้แล้ว) และ n.costPrice = ค่าก่อนแก้ (costPriceFrom · ฟอร์ม/ไฟล์ค้าง) ≠ ค่าปัจจุบัน → คง costPrice ปัจจุบัน
+function _crfKeepItem(prev, n){
+  if(!prev || !n) return n;
+  if(prev.costRebase !== undefined) n.costRebase = prev.costRebase; else delete n.costRebase;
+  if(prev.costRebaseRun !== undefined) n.costRebaseRun = prev.costRebaseRun; else delete n.costRebaseRun;
+  const r = prev.costRebaseRun;
+  if(r && r.costPriceFrom != null && 'costPrice' in n && Number(n.costPrice) === Number(r.costPriceFrom) && Number(prev.costPrice) !== Number(r.costPriceFrom)) n.costPrice = prev.costPrice;
+  return n;
+}
+// 🧮 CRF2: ลงใบที่แผนสร้าง ([{ c, id, doc }]) แทนใบเดิมตาม id (weighLogs id = deviceId|id แบบเดียวกับแผน) — ไม่เพิ่ม/ลบใบ ไม่เปลี่ยนลำดับ
+// 🧮 CRF2 review รอบ 2 (should_fix 3): ใบขายที่บรรทัดมีตรา l.crf (อยู่ใน P.salesCogs ของงานแก้ต้นทุน) → ข้อความปฏิเสธ · ไม่มี = null
+//   ยกเลิก/แก้จำนวนจะคืนล็อต @cogs เดิม (สเกลเกิน) + กลับ JE ต้นทุนขายที่ GM อาจปรับปรุงไปแล้ว → เลือกปฏิเสธ (ไม่ rescale: JE ไม่ตรงสต๊อก)
+function _crfSalesStamp(doc, itemIds){
+  const l = ((doc && doc.lines) || []).find(x => x && x.crf && x.crf.id && (!itemIds || itemIds.includes(x.itemId)));
+  return l ? 'ใบนี้อยู่ในรายการแก้ต้นทุน S500 — ห้ามยกเลิก/แก้จำนวน ติดต่อ GM (งานแก้ ' + l.crf.id + ')' : null;
+}
+function _crfApplyDocs(s, docs){
+  if(!docs || !docs.length) return s;
+  const by = new Map();
+  docs.forEach(x => { if(!x || !x.c) return; let m = by.get(x.c); if(!m){ m = new Map(); by.set(x.c, m); } m.set(String(x.id), x.doc); });
+  const out = { ...s };
+  by.forEach((m, c) => {
+    const keyOf = c === 'weighLogs' ? (w => String((w && w.deviceId) || '') + '|' + String(w && w.id)) : (x => String(x && x.id));
+    out[c] = (s[c] || []).map(x => { if(!x) return x; const n = m.get(keyOf(x)); return n !== undefined ? n : x; });
+  });
+  return out;
+}
 function _toShortReturned(s, to){
   if(!to) return false;
   if(to.shortReturnedAt) return true;
@@ -39678,6 +40260,7 @@ function _reducerCore(s, a){
         delete n._baseAudit;   // release-1111 (รวม CRF1): ข้อมูลประวัติเปลี่ยนหน่วยฐาน — ไม่เก็บลงสินค้า
         if(i.expenseItemId != null) n.expenseItemId = i.expenseItemId; else delete n.expenseItemId;
         if('stockByBranch' in i) n.stockByBranch = i.stockByBranch; else delete n.stockByBranch;
+        _crfKeepItem(i, n);   // 🧮 CRF2 §2: ใบงานแก้ต้นทุน/ตรา "แก้แล้ว" คงตามสินค้าใน state · ฟอร์มค้างส่ง costPrice ก่อนแก้ = คงค่าปัจจุบัน
         return n;
       };
       // 🔒 CRF1 D3: เปลี่ยนหน่วยฐาน (⭐/เปลี่ยนชื่อแถวฐาน/issueUnit ของสินค้าไม่มี ⭐) ของสินค้าที่มีล็อต/สต๊อก/เอกสารอ้าง = ปฏิเสธ
@@ -39919,28 +40502,51 @@ function _reducerCore(s, a){
     // 🆕 ITEM_SHELF_IO E2: นำเข้าตำแหน่งเก็บ { changes:[{ itemId, shelf|null }], newLocations:[…], id, at, by }
     //   แตะเฉพาะ item.shelf + เพิ่มชื่อใหม่เข้า storageLocations · สิทธิ์ผู้ใช้สด (canEditItemShelf) · ข้าม itemId ที่ไม่มีจริง
     //   ส่งซ้ำ id เดิม = no-op (auditLog al_shelf_<id>) · ไม่มีอะไรเปลี่ยน = no-op
-    // 🧮 COST_REBASE_FIX D2 (CRF1 · เจ้าของ 2 พ.ย. "ได้เลย"): แก้ต้นทุนล็อตที่ผิดเพราะเปลี่ยนหน่วยฐาน (เคส S500) — ครั้งเดียว atomic
-    //   data: { id, itemId, factor?, sig, reason, jeIds?:[], date (วันนี้ · ใช้กับ JE ปรับปรุง), at, by }
-    //   GM/เจ้าของ (canOverrideAdjCost สด) · plan คิดใหม่ใน reducer จาก state ปัจจุบัน (ไม่เชื่อตัวเลข client) · sig ไม่ตรง = ปฏิเสธ
-    //   แก้ unitCost ล็อต + item.costPrice (ต้นเหตุ) + ต้นทุนชิ้นในใบโอนค้างรับ · ไม่สร้าง JE มูลค่าสต๊อก (GL ไม่เคยรับตัวเลขผิด)
-    //   JE ที่ใช้ต้นทุนเกิน → JE ปรับปรุงเฉพาะที่ GM ติ๊ก (Dr 1300 / Cr บัญชีเดิม หรือกลับข้าง) · ด่านงวดปิด · ส่งซ้ำ = no-op (al_crf_<id>)
+    // 🧮 COST_REBASE_FIX D2 (CRF1 · เจ้าของ 2 พ.ย. "ได้เลย"): แก้ต้นทุนล็อตที่ผิดเพราะเปลี่ยนหน่วยฐาน (เคส S500)
+    //   🆕 CRF2 (CRF2_CONTRACT §9 · เจ้าของ 10 ธ.ค. "แก้ต้นทุน S500 เลย"): แบ่งรอบ — data:{ id(run), itemId, batch, sig(=P.next.sig), factor?, reason?, jeIds?, date, at, by, ackFactor? }
+    //     1 รอบ = หน่วยงานใน P.next.keys (diff ≤ 400 ใบ/1.5 MB) · ใบงานแก้ item.costRebaseRun · "แก้แล้ว" (item.costRebase) ตั้งเฉพาะรอบสุดท้าย
+    //     รอบที่ลงแล้ว (batch ≤ batchesDone) = no-op เงียบ · ข้ามรอบ/ข้อมูลเปลี่ยน (sig) = ปฏิเสธ · GM สดทุกรอบ · ตัวคูณ/เหตุผลล็อกตั้งแต่รอบ 1
+    //   ไม่มี batch (แท็บรุ่นเก่า) = ทางเดิม CRF1 (ครั้งเดียว atomic) เฉพาะงานที่ลงได้รอบเดียว + d.sig === P.sig
+    //   แก้ unitCost ล็อต + item.costPrice (ต้นเหตุ) + ต้นทุนในใบผลิต/ใบเบิก/ใบโอน · ไม่สร้าง JE มูลค่าสต๊อก (GL ไม่เคยรับตัวเลขผิด)
+    //   JE ที่ใช้ต้นทุนเกิน → JE ปรับปรุงเฉพาะที่ GM ติ๊ก (รอบ 1 · Dr 1300 / Cr บัญชีเดิม หรือกลับข้าง) · ด่านงวดปิด
     case 'COST_REBASE_FIX': {
       const d = a.data || {}, E = global.ERP || {};
       if(!d.id || !d.itemId || typeof d.itemId !== 'string') return s;
       const alId = 'al_crf_' + _sanId(d.id);
-      if((s.auditLog || []).some(x => x && x.id === alId)) return s;   // ส่งซ้ำ
+      const legacy = d.batch == null;
+      if(legacy && (s.auditLog || []).some(x => x && x.id === alId)) return s;   // ส่งซ้ำ (CRF1)
+      const it0 = (s.items || []).find(i => i && i.id === d.itemId);
+      if(!it0) return s;
+      const run0 = it0.costRebaseRun || null;
+      // CRF2: รอบที่ลงไปแล้ว (เล่นซ้ำ/rebase) = no-op เงียบ (ก่อนตรวจสิทธิ์ — ไม่เด้งเตือนตอนรวมงาน)
+      if(!legacy && run0 && run0.id === d.id && Number(d.batch) <= (Number(run0.batchesDone) || 0)) return s;
       const u0 = _actorOf(s, d.by), u = u0 ? (_userByRef(s, u0.username) || u0) : null;
       if(!(E.canOverrideAdjCost && E.canOverrideAdjCost(u))){ alert('⛔ แก้ต้นทุนล็อตจากหน่วยฐานผิด ได้เฉพาะ GM/เจ้าของ'); return s; }
-      const reason = String(d.reason == null ? '' : d.reason).trim();
-      if(reason.length < 3){ alert('⛔ ต้องใส่เหตุผลการแก้ต้นทุน'); return s; }
-      const P = E.costRebasePlan(s, d.itemId, { factor: d.factor });
+      const batch = legacy ? 1 : Number(d.batch);
+      if(!legacy){
+        if(!Number.isInteger(batch) || batch < 1){ alert('⛔ เลขรอบไม่ถูกต้อง'); return s; }
+        if(run0 && run0.id !== d.id){ alert(run0.status === 'running' ? '⛔ มีงานแก้ค้างของรอบอื่น (' + run0.id + ') — กด ▶️ ทำต่อ ที่ฟอร์มสินค้า' : '⛔ สินค้านี้แก้ต้นทุนจากหน่วยฐานผิดไปแล้ว (' + run0.id + ')'); return s; }
+        if(run0 && run0.status !== 'running') return s;
+        if(!run0 && batch !== 1){ alert('⛔ ยังไม่ได้เริ่มงานแก้ — เริ่มรอบที่ 1 ก่อน'); return s; }
+        if(run0 && batch !== (Number(run0.batchesDone) || 0) + 1){ alert('⛔ ข้ามรอบ (ส่งรอบ ' + batch + ' แต่ลงแล้ว ' + (Number(run0.batchesDone) || 0) + ' รอบ) — กด ▶️ ทำต่อ'); return s; }
+      } else if(run0 && run0.status === 'running'){ alert('⛔ มีงานแก้แบบแบ่งรอบค้างอยู่ — โหลดหน้าใหม่แล้วกด ▶️ ทำต่อ'); return s; }
+      const first = !run0;
+      const reason = first ? String(d.reason == null ? '' : d.reason).trim() : String(run0.reason || '');
+      if(first && reason.length < 3){ alert('⛔ ต้องใส่เหตุผลการแก้ต้นทุน'); return s; }
+      const P = E.costRebasePlan(s, d.itemId, { factor: run0 ? run0.factor : d.factor, runId:d.id, jeIds: first ? d.jeIds : [] });
       if(!P.ok){ alert('⛔ ' + (P.deny || 'ไม่มีล็อตที่ต้องแก้')); return s; }
-      if(!d.sig || d.sig !== P.sig){ alert('⛔ ข้อมูลสต๊อกเปลี่ยนไปจากที่หน้าจอแสดง — ปิดแล้วเปิดดูตัวอย่างใหม่ก่อนกดยืนยัน'); return s; }
-      // UAT S2: ตัวคูณไม่มีหลักฐาน/≥1/ต่างจากที่เสนอ → ต้องติ๊กรับทราบ + เหตุผล ≥ 20 ตัวอักษร
-      if(P.needAck && !(d.ackFactor === true && reason.length >= 20)){
+      if(legacy){
+        if(!d.sig || d.sig !== P.sig){ alert('⛔ ข้อมูลสต๊อกเปลี่ยนไปจากที่หน้าจอแสดง — ปิดแล้วเปิดดูตัวอย่างใหม่ก่อนกดยืนยัน'); return s; }
+        if(!P.next || !P.next.final || P.next.batch !== 1){ alert('⛔ งานใหญ่ ต้องแก้แบบแบ่งรอบ — โหลดหน้าใหม่'); return s; }
+      } else {
+        if(!P.next || P.next.batch !== batch){ alert('⛔ รอบไม่ตรงกับแผน — กด ▶️ ทำต่อ'); return s; }
+        if(!d.sig || d.sig !== P.next.sig){ alert('⛔ ข้อมูลเปลี่ยน — กด ▶️ ทำต่อ (คิดแผนใหม่จากข้อมูลล่าสุด)'); return s; }
+      }
+      // UAT S2: ตัวคูณไม่มีหลักฐาน/≥1/ต่างจากที่เสนอ → ต้องติ๊กรับทราบ + เหตุผล ≥ 20 ตัวอักษร (รอบ 1)
+      if(first && P.needAck && !(d.ackFactor === true && reason.length >= 20)){
         alert('⛔ ตัวคูณนี้ไม่มีหลักฐานรองรับ: ' + P.factorWarn.join(' · ') + ' — ต้องติ๊กรับทราบและใส่เหตุผลอย่างน้อย 20 ตัวอักษร'); return s; }
       const at = Number(d.at) || 0, by = (u && (u.username || u.id)) || 'system';
-      const want = [...new Set(Array.isArray(d.jeIds) ? d.jeIds.filter(x => typeof x === 'string') : [])];
+      const want = first ? [...new Set(Array.isArray(d.jeIds) ? d.jeIds.filter(x => typeof x === 'string') : [])] : [];
       const jl = P.jes.filter(j => want.includes(j.jeId));
       if(jl.length !== want.length){ alert('⛔ JE ที่เลือกปรับปรุงไม่อยู่ในรายการที่ระบบพบ'); return s; }
       let journalEntries = s.journalEntries || [], seq = s.seq;
@@ -39952,7 +40558,7 @@ function _reducerCore(s, a){
         const inv = (s.chartOfAccounts || []).find(x => x && x.code === '1300');
         if(!inv){ alert('⛔ ไม่พบบัญชี 1300 สินค้าคงเหลือ'); return s; }
         let n = (s.seq && s.seq.je) || 0;
-        const add = jl.map((j, i) => {
+        const add = jl.map(j => {
           n += 1;
           const src = journalEntries.find(x => x && x.id === j.jeId) || {};
           const a13 = { accountId: inv.id, accountCode:'1300', accountName: inv.name };
@@ -39960,7 +40566,7 @@ function _reducerCore(s, a){
           const lines = j.side === 'cr'
             ? [ { ...a13, debit:j.over, credit:0, description:'กลับต้นทุนเกิน (หน่วยฐานผิด) ของ ' + j.jeNumber }, { ...oth, debit:0, credit:j.over, description:'กลับต้นทุนเกิน ' + j.jeNumber } ]
             : [ { ...oth, debit:j.over, credit:0, description:'กลับต้นทุนเกิน ' + j.jeNumber }, { ...a13, debit:0, credit:j.over, description:'กลับต้นทุนเกิน (หน่วยฐานผิด) ของ ' + j.jeNumber } ];
-          const id = 'je_crf_' + _sanId(d.id) + '_' + i;
+          const id = 'je_crf_' + _sanId(d.id) + '_' + _sanId(j.jeId);   // CRF2 §3.1: id คงที่ต่อ JE เดิม
           jeOut.push({ jeId:j.jeId, newJeId:id, over:j.over, side:j.side, account:j.account.accountCode });
           return { id, jeNumber:'JE-' + date.slice(0, 4) + '-' + date.slice(5, 7) + '-' + String(n).padStart(4, '0'), date,
             description:'🧮 ปรับปรุงต้นทุนเกินจากหน่วยฐานผิด — กลับส่วนเกินของ ' + j.jeNumber, source:'cost_rebase_fix', sourceId:j.jeId,
@@ -39970,49 +40576,53 @@ function _reducerCore(s, a){
         journalEntries = [...journalEntries, ...add];
         seq = { ...(s.seq || {}), je:n };
       }
-      const rowOf = new Map(P.lots.map(r => [r.layerId, r]));
-      // verify 2 (should): ล็อตที่เคยล้างสต๊อกติดลบ (nettedQty) และยังไม่ลงบัญชีผลต่าง → คิด negPriceDiff ใหม่ @ต้นทุนที่ถูก
-      //   negNetCost คูณตัวคูณด้วย เฉพาะเมื่อ NEG ของสินค้า/สาขา/คลังเดียวกันถูกแก้ในรายการนี้ด้วย (ไม่งั้นคงเดิม — GL ตัดไปแล้วราคานั้น)
-      const negRowOf = (l) => (s.fifoLayers || []).find(n => n && n.id !== l.id && (n.isNegative || n.lot === 'NEG') && n.itemId === l.itemId &&
-        (n.branch || null) === (l.branch || null) && (n.locId || null) === (l.locId || null) && rowOf.has(n.id));
-      const negFix = (l, r) => { const nq = Number(l.nettedQty) || 0; if(!(nq > 0) || l.negDiffBooked) return {};
-        const nr = negRowOf(l), nn = nr ? rowOf.get(nr.id) : null, f2 = nn && nn.oldUc > 0 ? nn.newUc / nn.oldUc : 1;
-        const nc0 = Number(l.negNetCost) || 0, nc = Number((nc0 * f2).toFixed(2)), pd = Number((nq * r.newUc - nc).toFixed(2));
-        return { negPriceDiff:pd, negPriceDiffFrom:Number(l.negPriceDiff) || 0, ...(nc !== nc0 ? { negNetCost:nc, negNetCostFrom:nc0 } : {}) }; };
-      const fifoLayers = (s.fifoLayers || []).map(l => { const r = l && rowOf.get(l.id); if(!r) return l;
-        return { ...l, unitCost:r.newUc, ...(l.totalCost != null ? { totalCost:(Number(l.qty) || 0) * r.newUc } : {}), costRebaseId:d.id, costRebaseFrom:r.oldUc, ...negFix(l, r) }; });
+      // ลงหน่วยของรอบนี้ (ตัวสร้างใบเดียวกับแผน — P._docs) · ทางเดิม CRF1 ไม่ประทับ movement (ด่าน REVERSE_ADJUST ใช้ al_crf_.mvIds)
+      const docs = (P._docs || []).filter(x => !(legacy && x.c === 'movements'));
+      const s1 = _crfApplyDocs(s, docs);
+      const keys = P.next.keys.filter(k => k !== 'final');
+      const final = !!P.next.final;
       const src0 = P.items.find(x => x.itemId === d.itemId) || {};
-      const items = (s.items || []).map(i => i && i.id === d.itemId ? { ...i, ...(src0.costPriceNew != null ? { costPrice:src0.costPriceNew } : {}),
-        costRebase:{ id:d.id, at, by, factor:P.factor } } : i);
-      const tOf = new Map(); P.transit.forEach(t => tOf.set(t.toId + '#' + t.lineIdx, t));
-      const transferOrders = P.transit.length ? (s.transferOrders || []).map(to => !to || !(to.lines || []).some((_, li) => tOf.has(to.id + '#' + li)) ? to : { ...to,
-        lines: to.lines.map((tl, li) => { const t = tOf.get(to.id + '#' + li); if(!t) return tl;
-          const bd = (tl.breakdown || []).map((b, bi) => { const pc = t.pieces.find(p => p.i === bi); if(!pc) return b;
-            return { ...b, unitCost:pc.nu, ...(b.subtotal != null ? { subtotal:(Number(b.qty) || 0) * pc.nu } : {}) }; });
-          return { ...tl, ...(tl.breakdown ? { breakdown:bd } : {}), ...(t.lineUc ? { unitCost:t.lineUc.nu } : {}) }; }) }) : s.transferOrders;
-      // verify 1 (must): ประทับสัดส่วนต้นทุนที่ถูกบนผลชั่งที่ตัดของต้นทุนเกิน → ยกเลิกผลชั่งภายหลังคืน @ต้นทุนที่ถูก (_weighFreeReturn)
-      const wOf = new Map(); P.records.forEach(r => { if(r.kind === 'weigh' && r.kFix && r.kFix.length) wOf.set(r.key, r.kFix); });
-      const weighLogs = wOf.size ? (s.weighLogs || []).map(w => { const kf = w && w.stock && wOf.get(String(w.deviceId || '') + '|' + String(w.id));
-        return kf ? { ...w, stock:{ ...w.stock, costRebase:{ id:d.id, lines:kf } } } : w; }) : s.weighLogs;
-      const it0 = (s.items || []).find(i => i && i.id === d.itemId) || {};
+      const cnt = (pre) => keys.filter(k => k.indexOf(pre) === 0).length;
+      const runRec = first ? { id:d.id, factor:P.factor, reason, by, at, status:'running', batchesDone:0, unitsDone:0, costPriceFrom:it0.costPrice,
+          sigAtStart:P.sig, ...(P.needAck ? { ackFactor:true } : {}),
+          // CRF2 review S4: รายการตามไม่ได้ตามตัวอย่างที่ GM อนุมัติ (ใบผลิตที่ประทับแล้วหายจากแผนรอบหลัง) → เก็บตอนเริ่ม รวมเข้า al_crf_ ตอนจบ
+          ...(legacy ? {} : { unt:{ n:P.untraceable.length, list:P.untraceable.slice(0, 200).map(E.crfUntRow) } }) } : run0;
+      const run = { ...runRec, batchesDone:batch, unitsDone:(Number(runRec.unitsDone) || 0) + keys.length, lastAt:at, lastBy:by, batchesEst:final ? batch : batch + Math.max(1, (Number(P.batchesLeft) || 1) - 1),
+        ...(final ? { status:'done', doneAt:at } : {}),
+        ...(first ? { jeIds:want, ...(jeOut.length ? { jes:jeOut } : {}) } : {}) };
+      const items = (s1.items || []).map(i => i && i.id === d.itemId ? { ...i, ...(first && src0.costPriceNew != null ? { costPrice:src0.costPriceNew } : {}),
+        costRebaseRun:run, ...(final ? { costRebase:{ id:d.id, at, by, factor:P.factor, batches:batch } } : {}) } : i);
+      const it1 = (s.items || []).find(i => i && i.id === d.itemId) || {};
       const r2 = (v) => Number((Number(v) || 0).toFixed(2));
-      const al = { id:alId, ts:at, type:'cost_rebase_fix', label:'🧮 แก้ต้นทุนล็อตจากหน่วยฐานผิด', by, entityId:d.itemId, entityRef:((it0.code || '') + ' ' + (it0.name || '')).trim(),
-        factor:P.factor, reason, lots:P.lots.length, transit:P.transit.length, untraceable:P.untraceable.length, sig:P.sig,
+      const audit = [];
+      if(!legacy) audit.push({ id:alId + '_b' + batch, ts:at, type:'cost_rebase_fix_batch', by, entityId:d.itemId, run:d.id, batch, units:keys.length,
+        lots:docs.filter(x => x.c === 'fifoLayers').length, orders:cnt('o:'), weigh:cnt('w:'), guards:{ mv:cnt('mv:'), mi:cnt('mi:'), to:cnt('to:'), negnet:cnt('negnet:'), ...(cnt('mvb:') ? { mvBack:cnt('mvb:') } : {}), ...(cnt('sc:') ? { sales:cnt('sc:') } : {}) },
+        ops:P.next.ops, bytes:P.next.bytes, final, ...(jl.length ? { jes:jeOut } : {}) });
+      // review S4: รวมรายการตามไม่ได้ตอนเริ่ม (run.unt) + ตอนจบ (กันซ้ำด้วย key) · จำนวน = ตอนเริ่ม + ที่เพิ่มใหม่ (รายการตอนเริ่มถูกตัดที่ 200 → อย่างน้อยเท่าตอนจบ)
+      const U0 = (run.unt && Array.isArray(run.unt.list)) ? run.unt.list : [], uk0 = new Set(U0.map(E.crfUntKey));
+      const uNew = P.untraceable.filter(x => !uk0.has(E.crfUntKey(x)));
+      const untN = run.unt ? Math.max((Number(run.unt.n) || 0) + (U0.length >= (Number(run.unt.n) || 0) ? uNew.length : 0), P.untraceable.length) : P.untraceable.length;
+      const untList = run.unt ? U0.concat(uNew.map(E.crfUntRow)).slice(0, 400) : P.untraceable.slice(0, 200).map(E.crfUntRow);
+      if(final) audit.push({ id:alId, ts:at, type:'cost_rebase_fix', label:'🧮 แก้ต้นทุนล็อตจากหน่วยฐานผิด', by, entityId:d.itemId, entityRef:((it1.code || '') + ' ' + (it1.name || '')).trim(),
+        factor:P.factor, reason, lots:P.lots.length, transit:P.transit.length, untraceable:untN, sig:P.sig, ...(legacy ? {} : { batches:batch, orders:P.orders.length, issues:P.issues.length, negnet:P.negnet.length }),
         // UAT S3: รายการที่ต้องตรวจเองเก็บไว้ (สูงสุด 200) + JE ที่ไม่ได้ติ๊ก — บัญชีตามต่อได้หลังปิดหน้าต่าง
-        untraceableList:P.untraceable.slice(0, 200).map(x => ({ ref:x.ref || '', itemId:x.itemId || null, reason:x.reason || '',
-          ...(x.movementId ? { movementId:x.movementId } : {}), ...(x.layerId ? { layerId:x.layerId } : {}) })),
-        jesUnticked:P.jes.filter(j => !want.includes(j.jeId)).map(j => ({ jeId:j.jeId, jeNumber:j.jeNumber, date:j.date, itemId:j.itemId, side:j.side, over:j.over, account:j.account.accountCode })),
+        untraceableList:untList,
+        // CRF2 review M1: ต้นทุนขายที่ลง GL ไปแล้วด้วยต้นทุนเกิน (รายงาน — GM ลง JE ปรับปรุงเอง) · ห้ามยกเลิกใบเหล่านี้หลังแก้
+        ...(P.salesCogs && P.salesCogs.length ? { salesCogs:P.salesCogs.slice(0, 200), salesCogsN:P.salesCogs.length, salesCogsOver:P.salesCogsOver } : {}),
+        // review รอบ 2: POS ต้นทุนเกิน (ประมาณ · รายงาน) · ล็อตหักล้าง NEG ราคาไม่ตรง (ไม่ปรับ) · costPrice ปลายทางสเกลเดิม
+        ...(P.posCogs && P.posCogs.length ? { posCogs:P.posCogs.slice(0, 200), posCogsN:P.posCogs.length, posCogsOver:P.posCogsOver } : {}),
+        ...(P.negnetMismatch && P.negnetMismatch.length ? { negnetMismatch:P.negnetMismatch.slice(0, 200), negnetMismatchN:P.negnetMismatch.length } : {}),
+        ...(P.costPriceSuspect && P.costPriceSuspect.length ? { costPriceSuspect:P.costPriceSuspect.slice(0, 50) } : {}),
+        jesUnticked:P.jes.filter(j => !((run.jeIds || []).includes(j.jeId))).map(j => ({ jeId:j.jeId, jeNumber:j.jeNumber, date:j.date, itemId:j.itemId, side:j.side, over:j.over, account:j.account.accountCode })),
         ...(P.needAck ? { factorWarn:P.factorWarn.slice(), proposedFactor:P.proposedFactor, ackFactor:true } : {}),
         totalBefore:r2(P.totals.before), totalAfter:r2(P.totals.after),
-        // verify 1: movement ตัดออกที่ต้นทุนเกิน → REVERSE_ADJUST ของรายการนี้ปฏิเสธ (คืน @ต้นทุนเกินเดิม)
+        // verify 1: movement ตัดออกที่ต้นทุนเกิน → REVERSE_ADJUST ของรายการนี้ปฏิเสธ (CRF2: ตรา m.crf บน movement · mvIds = ทางสำรอง)
         mvIds:(P.mvIds || []).slice(),
         // verify 2: ล็อต GR ผิดยังนับเป็นลัง — GL 1300 รับไปแล้ว glCarried · ปริมาณที่ขาด qtyGap (หน่วยฐาน) → ตอนนับปรับเพิ่มห้ามลง GL ซ้ำ
         glCarried:r2(P.glCarried), qtyGap:Number((Number(P.qtyGap) || 0).toFixed(4)),
         items:P.items.map(x => ({ itemId:x.itemId, code:x.code, level:x.level, lots:x.lots, before:r2(x.before), after:r2(x.after), costPriceOld:x.costPriceOld, costPriceNew:x.costPriceNew })),
-        jes:jeOut };
-      return { ...s, items, fifoLayers, ...(P.transit.length ? { transferOrders } : {}), ...(jl.length ? { journalEntries, seq } : {}),
-        ...(wOf.size ? { weighLogs } : {}),
-        auditLog:[...(s.auditLog || []), al] };
+        jes:first ? jeOut : (run.jes || []) });
+      return { ...s1, items, ...(jl.length ? { journalEntries, seq } : {}), auditLog:[...(s1.auditLog || []), ...audit] };
     }
     case 'SET_ITEM_SHELVES': {
       const d = a.data || {}, E = global.ERP || {};
@@ -47077,7 +47687,8 @@ function _reducerCore(s, a){
       const mv = (s.movements||[]).find(m => m && m.id === movementId);
       { const od = E.reverseAdjOriginDeny(mv); if(od){ alert('⛔ ' + od); return s; } }
       // CRF verify 1 (must): การปรับที่ตัดด้วยต้นทุนเกิน (หน่วยฐานผิด) และแก้ต้นทุนไปแล้ว → ยกเลิกไม่ได้ (คืน @ต้นทุนเกินเดิม = ล็อตผิดสเกลกลับมา)
-      { const crf = mv && (s.auditLog || []).find(x => x && x.type === 'cost_rebase_fix' && Array.isArray(x.mvIds) && x.mvIds.includes(mv.id));
+      //   🆕 CRF2 §6: ตราบน movement (m.crf · ทนเพดาน auditLog) ก่อน · al_crf_.mvIds = ทางสำรองของ run CRF1
+      { const crf = mv && (mv.crf && mv.crf.id ? { id:'al_crf_' + mv.crf.id } : (s.auditLog || []).find(x => x && x.type === 'cost_rebase_fix' && Array.isArray(x.mvIds) && x.mvIds.includes(mv.id)));
         if(crf){ alert('⛔ รายการนี้ตัดด้วยต้นทุนเกินจากหน่วยฐานผิด และแก้ต้นทุนไปแล้ว (' + crf.id.replace(/^al_crf_/, '') + ') — ยกเลิกการปรับไม่ได้ ให้ปรับสต๊อกใหม่แทน'); return s; } }
       if(!reason){ alert('ใส่เหตุผลที่ยกเลิกการปรับสต๊อก'); return s; }
       // B1: ผู้ทำ = แถวสดของผู้ล็อกอิน (by ใน payload ไม่ตรง = เก็บ claimedBy)
@@ -47832,6 +48443,7 @@ const P = E.chargeStockClearPlan ? E.chargeStockClearPlan(s, d.itemId) : null;
           const prev = items[idx];
           const next = { ...prev, ...it, id: prev.id };
           next.stockByBranch = prev.stockByBranch;        // สต๊อกเดิมคงไว้เสมอ
+          _crfKeepItem(prev, next);                        // 🧮 CRF2 §2: ใบงานแก้ต้นทุน/ตราแก้แล้ว + costPrice หลังแก้ ห้ามนำเข้าทับ
           next.units = prev.units;                         // หน่วยเดิมห้ามแก้/ลบ
           // 🆕 LSS3 D6 กับดักเดิม: issueUnit ที่สินค้าไม่มี → เดิมต่อ {name,toBase:1} (เช่น "กรัม 1:1 ชุด" ผิด) → ข้าม คงหน่วยเบิกเดิม
           if(it.issueUnit && Array.isArray(prev.units) && prev.units.length
@@ -50722,6 +51334,7 @@ const P = E.chargeStockClearPlan ? E.chargeStockClearPlan(s, d.itemId) : null;
       if(locked) return locked;
       // 🆕 FREIGHT_EXPENSE UAT ชุด 1 M1: บรรทัดค่าใช้จ่ายที่ล้างล็อตแล้ว — ยกเลิกจะคืนล็อตผี + กลับต้นทุนขายซ้ำ
       if((si.lines || []).some(l => l && l.chargeClearedId)){ alert('⛔ ยกเลิกใบ ' + (si.siNumber || '') + ' ไม่ได้ — มีบรรทัดค่าใช้จ่ายที่ล้างล็อตแล้ว — ใช้ใบลดหนี้/JE ปรับปรุง'); return s; }
+      { const _cr = _crfSalesStamp(si); if(_cr){ alert('⛔ ' + _cr); return s; } }   // 🧮 CRF2 review รอบ 2: บรรทัดอยู่ในรายการแก้ต้นทุน (คืนล็อต @cogs เดิม = ต้นทุนเกินกลับเข้าสต๊อก)
       let items = s.items.slice();
       let fifoLayers = s.fifoLayers.slice();
       let movements = (s.movements || []).slice();   // ต้อง copy — หน้าที่ memo ด้วย state.movements จะไม่รีเฟรชถ้า mutate ตัวเดิม
@@ -50910,6 +51523,7 @@ const P = E.chargeStockClearPlan ? E.chargeStockClearPlan(s, d.itemId) : null;
       const locked = _checkDateLock(s, e.date, 'ยกเลิกบันทึกขาย');
       if(locked) return locked;
       if((e.lines || []).some(l => l && l.chargeClearedId)){ alert('⛔ ยกเลิกไม่ได้ — มีบรรทัดค่าใช้จ่ายที่ล้างล็อตแล้ว — ใช้ใบลดหนี้/JE ปรับปรุง'); return s; }   // 🆕 FREIGHT_EXPENSE UAT ชุด 1 M1
+      { const _cr = _crfSalesStamp(e); if(_cr){ alert('⛔ ' + _cr); return s; } }   // 🧮 CRF2 review รอบ 2
       let items = s.items.slice();
       let fifoLayers = s.fifoLayers.slice();
       let movements = (s.movements || []).slice();   // ต้อง copy — หน้าที่ memo ด้วย state.movements จะไม่รีเฟรชถ้า mutate ตัวเดิม
@@ -51622,7 +52236,7 @@ function _siEditStock2(s, si, n, c){
       return Math.abs(bqOf(ol) - E.toBaseQty(itemOf(id), Number(l.qty) || 0, l.unit)) < 1e-9; });
     if(okAll && used.size === old.filter(ol => ol && ol.lineKind !== 'kit' && ol.itemId === id).length) verb.add(id);
   });
-  const COST_F = ['baseQty', 'cogs', 'srcParts', 'pieces', 'noStock', 'chargeClearedId'];   // 🆕 FREIGHT_EXPENSE F4: noStock คงตามบรรทัดเดิม/ธงสินค้าสด · UAT ชุด 1 M1: ธงล้างล็อตคงไว้
+  const COST_F = ['baseQty', 'cogs', 'srcParts', 'pieces', 'noStock', 'chargeClearedId', 'crf'];   // 🆕 FREIGHT_EXPENSE F4: noStock คงตามบรรทัดเดิม/ธงสินค้าสด · UAT ชุด 1 M1: ธงล้างล็อตคงไว้ · 🧮 CRF2 review รอบ 2: ตราแก้ต้นทุน (l.crf) คงไว้เมื่อแก้ราคา/ข้อความ (แก้จำนวน = planSiEdit ปฏิเสธ)
   lines.forEach(l => {
     COST_F.forEach(f => { delete l[f]; }); delete l.kitCogs;
     if(l.lineKind === 'kit'){ l.baseQty = 0; return; }
@@ -52852,7 +53466,7 @@ const ACTION_MERGE = Object.freeze({
   SET_ITEM_EXPENSE_LINK: { kind:'delta' },   // 🆕 FREIGHT_EXPENSE F1: ตั้ง/ยกเลิกธงไม่นับสต๊อก → ค่าใช้จ่าย · ส่งซ้ำ = no-op (auditLog al_iel_<id>)
   SET_EXPENSE_BRANCH: { kind:'delta' },   // 🆕 BRANCH_EXPENSE_REPORT R1: ระบุสาขาบรรทัดค่าใช้จ่าย + JE ย้ายสาขา · แผนคิดใหม่จาก state สด · ส่งซ้ำ = no-op (auditLog al_xbr_<id>)
   SET_SUPPLIER_COST_BRANCH: { kind:'delta' },   // 🆕 BRANCH_EXPENSE_REPORT R1: สาขาประจำผู้ขาย · แตะช่องเดียว · ส่งซ้ำ = no-op (al_scb_<id>)
-  COST_REBASE_FIX: { kind:'delta' },   // 🧮 CRF1 D2: แก้ต้นทุนล็อตจากหน่วยฐานผิด (plan คิดใหม่จาก state สด · sig ไม่ตรง = ปฏิเสธ · al_crf_<id> กันซ้ำ)
+  COST_REBASE_FIX: { kind:'delta' },   // 🧮 CRF1 D2: แก้ต้นทุนล็อตจากหน่วยฐานผิด (plan คิดใหม่จาก state สด · sig ไม่ตรง = ปฏิเสธ · al_crf_<id> กันซ้ำ) · CRF2: แบ่งรอบ (run บนสินค้า · รอบที่ลงแล้ว = no-op)
   SET_ITEM_SHELVES: { kind:'delta' },   // 🆕 ITEM_SHELF_IO E2: นำเข้าตำแหน่งเก็บ (item.shelf + storageLocations) · ส่งซ้ำ = no-op (al_shelf_<id>)
   SET_POS_READ_KEY: { kind:'delta' },   // 🆕 P2: คีย์อ่าน POS (settings.posReadKey) · ส่งซ้ำ = no-op (al_poskey_<id>)
   SET_POS_BRANCH_MAP: { kind:'delta' },   // 🆕 POS_BRANCH_SALES: จับคู่สาขา POS (settings.posBranchMap/posSalesInclVat) · ส่งซ้ำ = no-op (al_posmap_<id>)
@@ -53004,7 +53618,7 @@ const ACTION_READS = Object.freeze({
   SET_ITEM_EXPENSE_LINK: ['auditLog','expenseItems','items'],   // 🆕 FREIGHT_EXPENSE F1
   SET_EXPENSE_BRANCH: ['auditLog','grs','invoices','journalEntries'],   // 🆕 BRANCH_EXPENSE_REPORT R1 (branches/settings/chartOfAccounts/users = หมวดคุม)
   SET_SUPPLIER_COST_BRANCH: ['auditLog','suppliers'],   // 🆕 BRANCH_EXPENSE_REPORT R1
-  COST_REBASE_FIX: ['auditLog','boms','fifoLayers','grs','items','journalEntries','movements','productionOrders','scrapEntries','transferOrders','weighLogs'],   // 🧮 CRF1 D2: costRebasePlan อ่านทั้งหมดนี้ (ตามรอยล็อตปลายทาง/JE)
+  COST_REBASE_FIX: ['auditLog','boms','fifoLayers','grs','items','journalEntries','materialIssues','movements','posImports','productionOrders','salesInvoices','salesLight','scrapEntries','transferOrders','weighLogs'],   // 🧮 CRF1 D2: costRebasePlan อ่านทั้งหมดนี้ (ตามรอยล็อตปลายทาง/JE) · CRF2 §5.1 + materialIssues · review M1 + salesInvoices/salesLight (รายงานต้นทุนขายเกิน + ตรา l.crf) · review รอบ 2 + posImports (รายงาน POS)
   SET_ITEM_SHELVES: ['auditLog','items','storageLocations'],   // 🆕 ITEM_SHELF_IO E2 (users = หมวดคุม)
   SET_POS_READ_KEY: ['auditLog'],   // 🆕 P2 (settings = หมวดคุม)
   SET_POS_BRANCH_MAP: ['auditLog'],   // 🆕 POS_BRANCH_SALES (settings/users/branches = หมวดคุม)
@@ -53431,7 +54045,7 @@ function reducerTracked(s, a){
 // ==================== EXPORT ====================
 global.ERP = global.ERP || {};
 Object.assign(global.ERP, {
-  INIT_STATE, reducer, svcPoDeny: _svcPoDeny, deductFIFO, deductFromStore, siEditStock: _siEditStock, ADD_REPLAY_SAFE, ADD_DUP_TYPES: Object.freeze(Object.keys(_ADD_DUP)), isDupAdd: _isDupAdd, grVoidDeny: _grVoidDeny, payTagName: _payTagName, docTagSame: _docTagSame, ACTION_MERGE, DOC_NUMBERS, reducerTracked,
+  INIT_STATE, reducer, svcPoDeny: _svcPoDeny, deductFIFO, deductFromStore, siEditStock: _siEditStock, crfSalesStamp: _crfSalesStamp, ADD_REPLAY_SAFE, ADD_DUP_TYPES: Object.freeze(Object.keys(_ADD_DUP)), isDupAdd: _isDupAdd, grVoidDeny: _grVoidDeny, payTagName: _payTagName, docTagSame: _docTagSame, ACTION_MERGE, DOC_NUMBERS, reducerTracked,
   ACTION_READS, MERGE_GUARD_KEYS, capLogsForSave: _capLogsForSave,   // 🆕 คลื่น 3 (WAVE3_CONTRACT §B4.1)
   ACTION_READS_WHEN,   // 🆕 SSH1 F3
   msDelegate: _msDelegate,   // 🆕 MSP1 §5.2-6 ตัวเก็บ alert ของ delegate (S4–S6 ใช้ · เทสต์ msp1_reducer_unit)
@@ -68726,6 +69340,8 @@ function StockByLocationTab({ state, user }){
   const [branchId, setBranchId] = useState(multiBranches[0]?.id || allowedBranches[0]?.id);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
+  // 🆕 SLF1 (เจ้าของ 10 ธ.ค.): เลือกดูทีละคลังย่อย (เช่น คลังกลาง (วัตถุดิบ)) — '__all__' = ทุกคลัง
+  const [locFilter, setLocFilter] = useState('__all__');
   const showValue = canSeeStockValue(user, state);
 
   // 🆕 FIX: ย้าย early return นี้ไปไว้ "หลัง hooks ทั้งหมด" (ดูตัวแปร _noMultiBranch ด้านล่าง)
@@ -68745,8 +69361,9 @@ function StockByLocationTab({ state, user }){
   // Aggregate stock by location from FIFO layers
   const stockByItem = useMemo(() => {
     if(!isMulti) return {};
+    // 🆕 SLF1: นับล็อตติดลบด้วย (ยอดตรงกับหน้า 📋 Check Stock ที่เลือกคลัง — stockAtBranchLoc) · ยอดรวมคลัง = สุทธิ
     const layers = (state.fifoLayers||[]).filter(l =>
-      l.branch === branchId && (l.remaining||0) > 0);
+      l.branch === branchId && Math.abs(Number(l.remaining)||0) > 1e-9);
     const byItem = {}; // itemId → { locId → { qty, layers:[] } }
     for(const l of layers){
       const locId = l.locId || '__nolocation__';
@@ -68758,24 +69375,20 @@ function StockByLocationTab({ state, user }){
     return byItem;
   }, [state.fifoLayers, branchId, isMulti]);
 
-  // Build rows: per (item, location)
-  const rows = useMemo(() => {
+  // Build rows: per (item, location) — 🆕 SLF1 UAT: allRows = ไม่กรองค้นหา/ประเภท (ใช้ทำการ์ด/สรุปคลัง) · rows = ตามตัวกรอง (ตาราง)
+  const allRows = useMemo(() => {
     const result = [];
     for(const [itemId, byLoc] of Object.entries(stockByItem)){
       const item = state.items.find(i => i.id === itemId);
       if(!item) continue;
-      if(typeFilter !== 'all' && item.type !== typeFilter) continue;
-      if(search){
-        const q = search.toLowerCase();
-        if(!(item.name||'').toLowerCase().includes(q) &&
-           !(item.code||'').toLowerCase().includes(q)) continue;
-      }
       for(const [locId, info] of Object.entries(byLoc)){
+        if(Math.abs(info.qty) < 1e-9) continue;   // 🆕 SLF1: บวก/ลบหักล้างกันหมด = ไม่มีของ
         const loc = locations.find(l => l.id === locId);
         // weighted unitCost from layers
         const totalCost = info.layers.reduce((s,l) => s + l.remaining * (l.unitCost||0), 0);
-        const avgCost = info.qty > 0 ? totalCost / info.qty : 0;
+        const avgCost = Math.abs(info.qty) > 1e-9 ? totalCost / info.qty : 0;   // 🆕 SLF1 UAT: แถวติดลบ = มูลค่า÷จำนวน (เดิม 0)
         result.push({
+          id: itemId + '|' + locId,   // 🆕 SLF1 UAT: usePaged รีเซ็ตหน้าเมื่อเปลี่ยนคลัง
           item, locId, locName: loc?.name || (locId === '__nolocation__' ? '(ไม่ระบุ)' : locId),
           locType: loc?.type || '?', locTemp: loc?.temp || '',
           qty: info.qty, value: totalCost, avgCost,
@@ -68786,21 +69399,33 @@ function StockByLocationTab({ state, user }){
     return result.sort((a,b) =>
       (a.locName||'').localeCompare(b.locName||'') ||
       (a.item.code||'').localeCompare(b.item.code||''));
-  }, [stockByItem, state.items, search, typeFilter, locations]);
+  }, [stockByItem, state.items, locations]);
+  const rows = useMemo(() => {
+    const q = (search || '').toLowerCase();
+    return allRows.filter(r => (typeFilter === 'all' || r.item.type === typeFilter)
+      && (!q || (r.item.name||'').toLowerCase().includes(q) || (r.item.code||'').toLowerCase().includes(q)));
+  }, [allRows, search, typeFilter]);
 
   // 🆕 TODO-DEEPLINK: focus 'stock.byLocation' · ids = `itemId|branchId|locId` (หรือ `itemId|branchId` / itemId) → สลับไปสาขาของ id แรก + ล้างตัวกรอง
   const locKeys = useMemo(() => rows.flatMap(r => [r.item.id + '|' + branchId + '|' + r.locId, r.item.id + '|' + branchId, r.item.id].map(id => ({ id, r }))), [rows, branchId]);
   const F = usePageFocus('stock.byLocation', locKeys, k => k.id, { state, user, onFocus:(f) => {
-    setSearch(''); setTypeFilter('all');
+    setSearch(''); setTypeFilter('all'); setLocFilter('__all__');   // 🆕 SLF1 UAT: deeplink ไม่ค้างคลังเดิม
     const bid = f.branchId || (f.ids && String(f.ids[0] || '').split('|')[1]);
     if(bid && multiBranches.some(b => b.id === bid)) setBranchId(bid);
   } });
   const focusKeyOf = useMemo(() => { const m = new Map(); if(F.ids) for(const k of F.rows) if(!m.has(k.r)) m.set(k.r, k.id); return m; }, [F.rows, F.ids]);
-  const viewRows = F.ids ? rows.filter(r => focusKeyOf.has(r)) : rows;
+  const focusRows = F.ids ? rows.filter(r => focusKeyOf.has(r)) : rows;
+  // 🆕 SLF1: การ์ด/แถบสรุป = ยอดทั้งคลัง (ไม่ขึ้นกับค้นหา/ประเภท — UAT) · ตาราง = ตามตัวกรอง + คลังที่เลือก
+  const statRows = F.ids ? focusRows : allRows;
+  const locOn = locFilter !== '__all__';
+  const viewRows = locOn ? focusRows.filter(r => r.locId === locFilter) : focusRows;
+  const selLocName = locOn ? ((locations.find(l => l.id === locFilter) || {}).name || (locFilter === '__nolocation__' ? '(ไม่ระบุ)' : locFilter)) : '';
+  const selTot = locOn ? statRows.filter(r => r.locId === locFilter).reduce((a, r) => ({ n:a.n + 1, v:a.v + r.value, neg:a.neg + (r.qty < 0 ? 1 : 0) }), { n:0, v:0, neg:0 }) : null;
+  const filtOn = !!search || typeFilter !== 'all';
 
   // Group by location for stat cards
   const byLocStats = {};
-  for(const r of viewRows){
+  for(const r of statRows){
     if(!byLocStats[r.locId]) byLocStats[r.locId] = { name:r.locName, type:r.locType, items:0, totalQty:0, totalValue:0 };
     byLocStats[r.locId].items++;
     byLocStats[r.locId].totalQty += r.qty;
@@ -68845,10 +69470,25 @@ function StockByLocationTab({ state, user }){
 
     // Branch + filters
     h('div', { className:'bg-white rounded-lg shadow p-3 mb-3 flex flex-wrap items-center gap-2' },
-      h('select', { value:branchId, onChange:e=>{ if(F.focus) F.clear(); setBranchId(e.target.value); },
+      h('select', { value:branchId, onChange:e=>{ if(F.focus) F.clear(); setBranchId(e.target.value); setLocFilter('__all__'); },
         className:'px-3 py-1.5 border-2 rounded text-sm font-medium' },
         multiBranches.map(b => h('option', { key:b.id, value:b.id },
           `${b.branchType==='hq'?'🏢':'🏪'} ${b.name}`))),
+      // 🆕 SLF1: เลือกคลังย่อย (แบบเดียวกับหน้า 📋 Check Stock)
+      locations.length > 0 && h('select', { value:locFilter, 'data-testid':'sbl-loc', onChange:e=>{ if(F.focus) F.clear(); setLocFilter(e.target.value); },
+        className: cls('px-3 py-1.5 border rounded text-sm font-medium', locOn && 'bg-blue-50 border-blue-400'),
+        title:'เลือกดูเฉพาะคลังย่อย' },
+        h('option', { value:'__all__' }, '🌐 ทุกคลังในสาขา'),
+        ['raw','wip','line','fg'].map(t => {
+          const sub = locations.filter(l => l.type === t);
+          if(sub.length === 0) return null;
+          const ico = t === 'raw' ? '📦' : t === 'wip' || t === 'line' ? '🏭' : '🎂';
+          return h('optgroup', { key:t, label:`${ico} ${t.toUpperCase()}` },
+            sub.map(l => h('option', { key:l.id, value:l.id }, `${ico} ${l.name}`)));
+        }),
+        (() => { const other = locations.filter(l => !['raw','wip','line','fg'].includes(l.type));
+          return other.length ? h('optgroup', { label:'อื่น ๆ' }, other.map(l => h('option', { key:l.id, value:l.id }, l.name))) : null; })(),
+        (byLocStats['__nolocation__'] || locFilter === '__nolocation__') && h('option', { value:'__nolocation__' }, '(ไม่ระบุคลัง)')),
       h('select', { value:typeFilter, onChange:e=>{ if(F.focus) F.clear(); setTypeFilter(e.target.value); },
         className:'px-2 py-1.5 border rounded text-sm' },
         h('option', { value:'all' }, 'ทุกประเภท'),
@@ -68862,7 +69502,12 @@ function StockByLocationTab({ state, user }){
     locStats.length > 0 && h('div', { className:'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 mb-3' },
       locStats.map(s => {
         const loc = locations.find(l => l.id === s.id);
-        return h('div', { key:s.id, className:'bg-white border rounded p-2' },
+        const sel = locFilter === s.id;
+        // 🆕 SLF1: กดการ์ด = ดูเฉพาะคลังนั้น · กดซ้ำ = กลับทุกคลัง
+        return h('div', { key:s.id, 'data-sbl-card':s.id, role:'button', tabIndex:0, title: sel ? 'กดอีกครั้งเพื่อดูทุกคลัง' : 'กดเพื่อดูเฉพาะคลังนี้',
+          onClick:(e)=>{ if(e.target.closest && e.target.closest('button')) return; if(F.focus) F.clear(); setLocFilter(sel ? '__all__' : s.id); },
+          onKeyDown:(e)=>{ if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); if(F.focus) F.clear(); setLocFilter(sel ? '__all__' : s.id); } },
+          className: cls('bg-white border rounded p-2 cursor-pointer hover:border-blue-400', sel && 'ring-2 ring-blue-500 border-blue-500 bg-blue-50') },
           h('div', { className:'flex items-center justify-between mb-1' },
             h('div', { className:'text-xs font-bold truncate', title:s.name },
               loc?.temp === 'frozen' ? '❄️ ' : loc?.temp === 'chilled' ? '🥶 ' : '🏬 ',
@@ -68881,6 +69526,15 @@ function StockByLocationTab({ state, user }){
             `🚚 ส่งออก ${_itSum(itByLoc[s.id].outRows)} รอปลายทางรับ`)
         );
       })),
+
+    // 🆕 SLF1: สรุปคลังที่เลือก
+    locOn && h('div', { 'data-testid':'sbl-sel-summary', className:'bg-blue-50 border border-blue-300 rounded p-2 mb-3 text-sm flex flex-wrap items-center gap-3' },
+      h('b', null, '📍 ', selLocName),
+      h('span', null, `${selTot.n} รายการ`),
+      showValue && h('span', { className:'font-bold text-purple-700' }, 'มูลค่า ', fmtCur(selTot.v)),
+      selTot.neg > 0 && h('span', { className:'text-red-700' }, `⚠️ ติดลบ ${selTot.neg} รายการ`),
+      filtOn && h('span', { className:'text-gray-600 text-xs' }, `(ตารางแสดง ${viewRows.length} รายการตามตัวกรอง)`),
+      h('button', { type:'button', onClick:()=>setLocFilter('__all__'), className:'ml-auto text-xs text-blue-700 underline' }, 'ดูทุกคลัง')),
 
     // Main table — group by location
     viewRows.length === 0
@@ -68918,7 +69572,7 @@ function StockByLocationTab({ state, user }){
                     h('td', { className:'px-3 py-1.5 text-center' },
                       h('span', { className:'text-[10px] px-1.5 py-0.5 rounded bg-gray-100' },
                         (state.itemTypes||[]).find(t => t.id === r.item.type)?.icon || '?', ' ', r.item.type)),
-                    h('td', { className:'px-3 py-1.5 text-right font-medium' },
+                    h('td', { className: cls('px-3 py-1.5 text-right font-medium', r.qty < 0 && 'text-red-600') },
                       useDU
                         ? h('span', { title:`${fmtNum(r.qty)} ${baseUnit}` },
                             fmtNum(r2(r.qty / duFactor)), ' ', resolved)
@@ -97223,6 +97877,7 @@ function EntryDetailModal({ entry, state, dispatch, user, onClose }){
       h('div', { className:'flex justify-between pt-2 border-t' },
         // 🆕 FIX-7: ยกเลิกบันทึกขายสาขา (คืนสต๊อก + กลับ JE)
         (!entry.voided && dispatch) ? h(Button, { variant:'danger', onClick:()=>{
+          { const _cr = global.ERP.crfSalesStamp && global.ERP.crfSalesStamp(entry); if(_cr){ alert('⛔ ' + _cr); return; } }   // 🧮 CRF2 review รอบ 2 (reducer กันอีกชั้น)
           const reason = prompt('เหตุผลที่ยกเลิกบันทึกขาย ' + (entry.slNumber||'') + ':\n(คืนสต๊อก + กลับรายการบัญชี)');
           if(reason === null) return;
           if(!confirm('ยืนยันยกเลิก ' + (entry.slNumber||'') + '?')) return;
@@ -142663,6 +143318,8 @@ function SIDetailModal({ si:siProp, state, dispatch, user, onClose, onReceive, v
           // 🆕 SI_EDIT F1: เดือน VAT ยื่นแล้ว/งวดล็อก → ยกเลิกไม่ได้ (ตรวจกับ state สดก่อนส่งคำขออนุมัติ · reducer ตรวจซ้ำ)
           { const _g = global.ERP.siDateGuard((global.ERP.__getState && global.ERP.__getState()) || state, si.invDate);
             if(_g.block){ alert('⛔ ยกเลิกไม่ได้ — ' + _g.block); return; } }
+          // 🧮 CRF2 review รอบ 2: ใบที่อยู่ในรายการแก้ต้นทุน (ตรา l.crf) → บอกก่อนส่งคำขอ (reducer กันอีกชั้น)
+          { const _cr = global.ERP.crfSalesStamp && global.ERP.crfSalesStamp(si); if(_cr){ alert('⛔ ' + _cr); return; } }
           // 🆕 APPROVAL 1b-2 (S-1): ยกเลิกใบกำกับขาย ต้องให้ ผจก.บัญชี/GM อนุมัติ (กฎตั้งต้น r_delete_si · executor delete_si → VOID_SALES_INV)
           // (🆕 APQ: ด่านคำขอค้างย้ายไปต้นคลิก apqGuard — ครอบ edit_si + delete_si ช่อง si:)
           // UAT S2: มีกฎอนุมัติ → ข้อความตอนตัดสินใจต้องบอกว่า "ส่งคำขอ" (ยังไม่คืนสต๊อก/กลับ JE) + ต้องใส่เหตุผล
@@ -146836,6 +147493,7 @@ function ItemExpenseLinkField({ item, state, dispatch }){
     cur && !link && h('div', { className:'text-xs text-red-700 mt-1' }, '⚠️ รายการรายจ่ายนี้ไม่มีบัญชีในผังบัญชี — ระบบยังนับสต๊อกตามปกติ แก้รายการรายจ่ายก่อน'));
 }
 // 🧮 COST_REBASE_FIX D2 (CRF1): ปุ่ม GM แก้ต้นทุนล็อตจากหน่วยฐานผิด — ตัวอย่าง (ล็อตต้นเหตุ/ปลายทาง/ใบโอนค้าง/JE/ตามไม่ได้) → เหตุผล → ยืนยัน
+//   🆕 CRF2 §10: แบ่งรอบ — ป้าย ⏳ แก้ค้าง k/B + ▶️ ทำต่อ · ตัวเดินรอบส่งทีละรอบเมื่อสมุดส่งว่าง (ERP.SBSync.pushIdle) · ⏸ หยุดได้ทุกเมื่อ (ทำต่อไม่แก้ซ้ำ)
 function ItemCostRebaseField({ item, state, dispatch }){
   const E = global.ERP, u = state.currentUser;
   const lu = u ? ((state.users || []).find(x => x && x.username === u.username) || u) : null;
@@ -146843,19 +147501,32 @@ function ItemCostRebaseField({ item, state, dispatch }){
   const [open, setOpen] = useState(false);
   if(!live || !(E.canOverrideAdjCost && E.canOverrideAdjCost(lu)) || !E.costRebasePlan) return null;
   const done = live.costRebase;
+  const run = !done && live.costRebaseRun && live.costRebaseRun.status === 'running' ? live.costRebaseRun : null;
+  const when = (t) => { try { return t ? new Date(t).toLocaleString('th-TH') : '-'; } catch(e){ return '-'; } };
   return h('div', { className:'border rounded p-2 bg-gray-50', 'data-testid':'item-cost-rebase' },
     h('div', { className:'font-bold text-sm mb-1' }, '🧮 ต้นทุนล็อตผิดเพราะเปลี่ยนหน่วยฐาน (GM)'),
-    done ? h('div', { className:'text-xs text-green-700' }, `✅ แก้แล้ว (ตัวคูณ ${done.factor} · โดย ${done.by || '-'})`)
+    done ? h('div', { className:'text-xs text-green-700' }, `✅ แก้แล้ว (ตัวคูณ ${done.factor}` + (done.batches ? ` · ${done.batches} รอบ` : '') + ` · โดย ${done.by || '-'})`)
+      : run ? h('div', { className:'text-xs text-yellow-900 bg-yellow-50 border border-yellow-400 rounded p-1 flex items-center gap-2 flex-wrap', 'data-testid':'item-cost-rebase-running' },
+          h('span', null, `⏳ แก้ค้าง ${Number(run.batchesDone) || 0}/${Number(run.batchesEst) || '?'} รอบ (เริ่ม ${when(run.at)} โดย ${run.by || '-'})`),
+          h(Button, { size:'sm', onClick:() => setOpen(true), 'data-testid':'item-cost-rebase-resume' }, '▶️ ทำต่อ'))
       : h(Button, { size:'sm', variant:'secondary', onClick:() => setOpen(true), 'data-testid':'item-cost-rebase-open' }, '🧮 แก้ต้นทุนล็อตจากหน่วยฐานผิด'),
-    open && h(CostRebaseModal, { item:live, state, dispatch, user:lu, onClose:() => setOpen(false) }));
+    open && !done && h(CostRebaseModal, { item:live, state, dispatch, user:lu, onClose:() => setOpen(false) }));
 }
 function CostRebaseModal({ item, state, dispatch, user, onClose }){
   const E = global.ERP;
+  const live = (state.items || []).find(x => x && x.id === item.id) || item;
+  const run = live.costRebaseRun && live.costRebaseRun.status === 'running' ? live.costRebaseRun : null;
   const [fx, setFx] = useState('');
   const [reason, setReason] = useState('');
   const [jeSel, setJeSel] = useState({});
   const [ack, setAck] = useState(false);   // UAT S2: รับทราบตัวคูณที่ไม่มีหลักฐาน
-  const P = useMemo(() => E.costRebasePlan(state, item.id, { factor: Number(fx) > 0 ? Number(fx) : undefined }), [state, item.id, fx]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const stRef = useRef(state); stRef.current = state;
+  const stopRef = useRef(false), aliveRef = useRef(true);
+  useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; stopRef.current = true; }; }, []);   // ปิดหน้าต่าง = หยุดตัวเดินรอบ
+  const jeKey = Object.keys(jeSel).filter(k => jeSel[k]).sort().join(',');
+  const P = useMemo(() => E.costRebasePlan(state, item.id, run ? {} : { factor: Number(fx) > 0 ? Number(fx) : undefined, jeIds: jeKey ? jeKey.split(',') : [] }), [state, item.id, fx, jeKey, !!run]);
   const see = !!(E.canSeeStockValue && E.canSeeStockValue(state.currentUser, state));
   const nm = (id) => { const i = (state.items || []).find(x => x && x.id === id); return i ? (i.code ? i.code + ' ' : '') + i.name : id; };
   const m = (v) => see ? fmtCur(v) : '•••';
@@ -146863,44 +147534,99 @@ function CostRebaseModal({ item, state, dispatch, user, onClose }){
   const th = 'border px-1 py-0.5 text-left bg-gray-100', td = 'border px-1 py-0.5';
   const jeIds = P.jes.filter(j => jeSel[j.jeId]).map(j => j.jeId);
   const minReason = P.needAck ? 20 : 3;
-  const blocked = (P.blockers || []).length > 0;
-  const submit = () => {
-    if(!P.ok) return;
-    if(reason.trim().length < minReason) return alert(P.needAck ? 'ตัวคูณไม่มีหลักฐาน — ติ๊กรับทราบ + เหตุผลอย่างน้อย 20 ตัวอักษร' : 'ใส่เหตุผลการแก้ต้นทุน');
-    if(P.needAck && !ack) return alert('ติ๊กรับทราบตัวคูณที่ไม่มีหลักฐานก่อน');
-    // UAT S2: ขั้นยืนยันแสดงมูลค่าก่อน/หลังเสมอ (GM/เจ้าของ = เห็นมูลค่าสต๊อก)
-    if(!confirm(`ยืนยันแก้ต้นทุน ${P.lots.length} ล็อต (ตัวคูณ ${P.factor})\nมูลค่าสต๊อก (สมุดย่อย) ${fmtCur(P.totals.before)} → ${fmtCur(P.totals.after)}` + (jeIds.length ? `\n+ JE ปรับปรุง ${jeIds.length} ใบ` : '\nไม่ลงบัญชี') + '\nทำครั้งเดียว ย้อนไม่ได้ในหน้านี้')) return;
-    const at = Date.now();
-    dispatch({ type:'COST_REBASE_FIX', data:{ id:'crf_' + at.toString(36), itemId:item.id, factor:P.factor, sig:P.sig, reason:reason.trim(), jeIds, date:E.getToday(), at, by:user.username, ...(P.needAck ? { ackFactor:true } : {}) } });
-    onClose();
+  const rsn = run ? String(run.reason || '') : reason;
+  const totalB = (Number(P.batchesDone) || 0) + (Number(P.batchesLeft) || 0);
+  const say = (t) => { if(aliveRef.current) setMsg(t); };
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const idle = () => { const SB = E.SBSync; return !SB || typeof SB.pushIdle !== 'function' || !!SB.pushIdle(); };   // ไม่มี SBSync (เทสต์/โหมดเครื่อง) = ว่าง
+  const runOf = (S) => { const i = (S.items || []).find(x => x && x.id === item.id) || {}; return { it:i, run:i.costRebaseRun || null }; };
+  // review N2: ลอง reducer (ฟังก์ชันบริสุทธิ์) บน state สด โดยเก็บข้อความ alert ไว้แสดงเอง · state เดิม (===) = ปฏิเสธ · batch ≤ batchesDone = ลงแล้ว (ไม่ใช่ปฏิเสธ)
+  const dryRun = (S, act) => { const al = global.alert, msgs = []; global.alert = (m) => { msgs.push(String(m).replace(/^⛔\s*/, '')); };
+    try { const r = E.reducer(S, act); const rr = runOf(S).run; const done = !!(rr && rr.id === act.data.id && (Number(rr.batchesDone) || 0) >= act.data.batch);
+      return { rejected:r === S && !done, msgs }; }
+    catch(e){ return { rejected:true, msgs:[String((e && e.message) || e)] }; } finally { global.alert = al; } };
+  // ตัวเดินรอบ: คิดแผนจาก state สด → ส่งรอบ n → รอ batchesDone = n และสมุดส่งว่าง → รอบถัดไป (push 1 ครั้ง = งาน 1 รอบ)
+  const go = async () => {
+    if(busy || !P.ok) return;
+    if(!idle()){ say('⏳ มีงานค้างส่ง รอขึ้นระบบก่อน แล้วกดอีกครั้ง'); return; }
+    if(!run){
+      if(reason.trim().length < minReason) return alert(P.needAck ? 'ตัวคูณไม่มีหลักฐาน — ติ๊กรับทราบ + เหตุผลอย่างน้อย 20 ตัวอักษร' : 'ใส่เหตุผลการแก้ต้นทุน');
+      if(P.needAck && !ack) return alert('ติ๊กรับทราบตัวคูณที่ไม่มีหลักฐานก่อน');
+      // UAT S2: ขั้นยืนยันแสดงมูลค่าก่อน/หลังเสมอ (GM/เจ้าของ = เห็นมูลค่าสต๊อก)
+      if(!confirm(`ยืนยันแก้ต้นทุน ${P.lots.length} ล็อต (ตัวคูณ ${P.factor}) · แบ่ง ~${totalB} รอบ\nมูลค่าสต๊อก (สมุดย่อย) ${fmtCur(P.totals.before)} → ${fmtCur(P.totals.after)}` + (jeIds.length ? `\n+ JE ปรับปรุง ${jeIds.length} ใบ` : '\nไม่ลงบัญชี') + '\nหยุดกลางทางได้ กด ▶️ ทำต่อภายหลัง (ไม่แก้ซ้ำ)')) return;
+    }
+    const r0 = runOf(stRef.current).run;
+    const runId = r0 && r0.status === 'running' ? r0.id : 'crf_' + Date.now().toString(36);
+    const factor = P.factor, why = rsn.trim(), jes = jeIds.slice();
+    stopRef.current = false; setBusy(true); say('');
+    let k = r0 ? Number(r0.batchesDone) || 0 : 0;
+    try {
+      for(let guard = 0; guard < 100000; guard++){
+        if(stopRef.current){ say(`⏸ หยุดที่รอบ ${k}/${totalB} — กด ▶️ ทำต่อ (ปลอดภัย ไม่แก้ซ้ำ)`); break; }
+        const S = stRef.current, cur = runOf(S);
+        if(cur.it.costRebase){ say('✅ แก้แล้ว'); break; }
+        const Pn = E.costRebasePlan(S, item.id, cur.run ? { runId } : { factor, runId, jeIds:jes });
+        if(!Pn.ok || !Pn.next){ say('⛔ ' + (Pn.deny || 'ไม่มีงานที่ต้องแก้')); break; }
+        const n = Pn.next.batch;
+        try { if(typeof global.__crfTrace === 'function') global.__crfTrace({ batch:n, state:S, next:Pn.next }); } catch(e){}   // ช่องเทสต์ (นับ ops ต่อรอบ)
+        const act = { type:'COST_REBASE_FIX', data:{ id:runId, itemId:item.id, batch:n, sig:Pn.next.sig, factor, reason:why, jeIds:n === 1 ? jes : [], date:E.getToday(), at:Date.now(), by:user.username,
+          ...(n === 1 && Pn.needAck ? { ackFactor:true } : {}) } };
+        // CRF2 review N2: ตัดสิน "ไม่ผ่าน" จากผล reducer จริง (ลองบน state สด · เก็บข้อความเตือน) แทนการเดาด้วยเวลา 3 วิ
+        const pre = dryRun(stRef.current, act);
+        if(pre.rejected){ say(`⛔ รอบ ${n} ไม่ผ่าน: ${pre.msgs.join(' · ') || 'ระบบปฏิเสธ'} — กด ▶️ ทำต่อเพื่อคิดแผนใหม่`); break; }
+        dispatch(act);
+        const t0 = Date.now(); let landed = false, ok = false, rej = null, tChk = t0;
+        while(Date.now() - t0 < 120000){
+          await sleep(250);
+          const rr = runOf(stRef.current).run;
+          landed = !!(rr && rr.id === runId && (Number(rr.batchesDone) || 0) >= n);
+          if(landed && idle()){ ok = true; break; }
+          // ยังไม่ลง: ลอง reducer บน state ล่าสุดทุก ~2 วิ — ปฏิเสธจริง (ข้อมูลเปลี่ยนระหว่างส่ง) = หยุด · ยังผ่าน = เครื่องช้า รอต่อ (ไม่เกิน 2 นาที)
+          if(!landed && Date.now() - tChk > 2000){ tChk = Date.now(); const d = dryRun(stRef.current, act); if(d.rejected){ rej = d; break; } }
+        }
+        if(!ok){ say(landed ? `⏳ รอบ ${n} ลงแล้วแต่ยังส่งขึ้นระบบไม่เสร็จ (เกิน 2 นาที) — กด ▶️ ทำต่อเมื่อขึ้นแล้ว`
+          : rej ? `⛔ รอบ ${n} ไม่ผ่าน: ${rej.msgs.join(' · ') || 'ระบบปฏิเสธ'} — กด ▶️ ทำต่อเพื่อคิดแผนใหม่` : `⏳ รอบ ${n} ยังไม่ลง (เกิน 2 นาที) — กด ▶️ ทำต่อ (ปลอดภัย ไม่แก้ซ้ำ)`); break; }
+        k = n;
+        if(Pn.next.final){ say(`✅ แก้แล้ว ${n} รอบ`); break; }
+        if(Number(global.__crfStopAfter) === n) stopRef.current = true;   // ช่องเทสต์ (หยุดหลังรอบ n)
+        say(`กำลังแก้… รอบ ${n}/${(Number(Pn.batchesDone) || 0) + (Number(Pn.batchesLeft) || 0)} เสร็จ`);
+      }
+    } finally { if(aliveRef.current) setBusy(false); }
   };
-  return h(Modal, { isOpen:true, title:'🧮 แก้ต้นทุนล็อตจากหน่วยฐานผิด — ' + nm(item.id), onClose, size:'xl' },
+  const fmtWhen = (t) => { try { return t ? new Date(t).toLocaleString('th-TH') : '-'; } catch(e){ return '-'; } };
+  return h(Modal, { isOpen:true, title:'🧮 แก้ต้นทุนล็อตจากหน่วยฐานผิด — ' + nm(item.id), onClose:() => { stopRef.current = true; onClose(); }, size:'xl' },
     h('div', { className:'space-y-3 text-sm', 'data-testid':'crf-modal' },
       h('div', { className:'text-xs text-gray-600' }, 'ใช้เมื่อเปลี่ยนหน่วยฐานแล้วล็อตเดิมไม่ถูกแปลง (ต้นทุนต่อหน่วยฐานผิดสเกล) · แก้เฉพาะมูลค่าสต๊อก ไม่ลงบัญชี (ยกเว้น JE ที่ติ๊ก) · ไม่แก้จำนวน — หลังแก้ให้คลังนับจริง 1 รอบ'),
+      run && h('div', { className:'text-xs text-yellow-900 bg-yellow-50 border border-yellow-400 rounded p-1', 'data-testid':'crf-run' },
+        `⏳ งานแก้ค้าง ${run.id} · เริ่ม ${fmtWhen(run.at)} โดย ${run.by || '-'} · ตัวคูณ ${run.factor} (ล็อกแล้ว) · เหตุผล: ${run.reason || '-'}`),
       h('div', null, h('b', null, 'หลักฐานจาก GR: '), P.evidence.length ? P.evidence.map((e, i) => h('div', { key:i, className:'text-xs ' + (e.wrong ? 'text-red-700' : 'text-gray-500') },
         h(DocLink, { kind:'gr', id:e.grId, label:e.grNumber, inForm:true }), ` ${e.date} · ${e.qty} ${e.unit} = บันทึก ${e.baseQty} (ตัวคูณตอนรับ ${e.recFactor} · ตอนนี้ ${e.curFactor})` + (e.wrong ? ' ⚠️ ไม่ตรง' : ' ✓'))) : h('span', { className:'text-xs text-gray-500' }, 'ไม่มี')),   // 🆕 DOCLINK
       h('div', { className:'flex items-center gap-2' }, h('span', null, 'ตัวคูณต้นทุน'),
-        h('input', { className:'border rounded px-2 py-1 w-40', placeholder:String(P.proposedFactor == null ? '' : P.proposedFactor), value:fx, onChange:e => setFx(e.target.value), 'data-testid':'crf-factor' }),
-        h('span', { className:'text-xs text-gray-500' }, 'เว้นว่าง = ค่าที่ระบบเสนอ ' + (P.proposedFactor == null ? '-' : P.proposedFactor))),
-      (P.deny && !blocked) ? h('div', { className:'text-red-700', 'data-testid':'crf-deny' }, '⛔ ' + P.deny) : h('div', null,
-        blocked && h('div', { className:'text-red-700 bg-red-50 border border-red-300 rounded p-1 mb-2', 'data-testid':'crf-deny' }, '⛔ ' + P.deny),
-        P.needAck && h('div', { className:'text-xs text-red-800 bg-red-50 border-2 border-red-400 rounded p-2 mb-2', 'data-testid':'crf-factor-warn' },
+        h('input', { className:'border rounded px-2 py-1 w-40', placeholder:String(P.proposedFactor == null ? '' : P.proposedFactor), value:run ? String(run.factor) : fx, disabled:!!run || busy, onChange:e => setFx(e.target.value), 'data-testid':'crf-factor' }),
+        h('span', { className:'text-xs text-gray-500' }, run ? 'ล็อกตั้งแต่รอบ 1' : 'เว้นว่าง = ค่าที่ระบบเสนอ ' + (P.proposedFactor == null ? '-' : P.proposedFactor))),
+      P.deny ? h('div', { className:'text-red-700', 'data-testid':'crf-deny' }, '⛔ ' + P.deny) : h('div', null,
+        P.needAck && !run && h('div', { className:'text-xs text-red-800 bg-red-50 border-2 border-red-400 rounded p-2 mb-2', 'data-testid':'crf-factor-warn' },
           h('div', { className:'font-bold' }, '⚠️ ตัวคูณนี้ไม่มีหลักฐานรองรับ — มูลค่าสต๊อกจะเปลี่ยนโดยไม่มี JE (ห่างจาก GL 1300)'),
           P.factorWarn.map((w, i) => h('div', { key:i }, '• ' + w)),
           h('div', null, `มูลค่าสต๊อก ${fmtCur(P.totals.before)} → ${fmtCur(P.totals.after)}`),
           h('label', { className:'flex items-center gap-2 mt-1 font-bold' }, h('input', { type:'checkbox', checked:ack, onChange:e => setAck(e.target.checked), 'data-testid':'crf-ack' }),
             'รับทราบ: ตรวจตัวคูณแล้ว + ใส่เหตุผลอย่างน้อย 20 ตัวอักษร')),
         h('div', { className:'font-bold' }, `ล็อตที่จะแก้ ${P.lots.length} ล็อต` + (see ? ` · มูลค่า ${m(P.totals.before)} → ${m(P.totals.after)}` : '')),
+        h('div', { className:'text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded p-1', 'data-testid':'crf-batches' },
+          `แบ่ง ~${totalB} รอบ (รอบละ ≤ ${E.CRF_BATCH_OPS || 400} ใบ) · หน่วยงาน ${P.unitsTotal} (เสร็จ ${P.unitsDone})` + (P.orders.length ? ` · ใบผลิตแก้ในใบ ${P.orders.length} ใบ` : '')
+          + (P.issues.length ? ` · ใบเบิก ${P.issues.length}` : '') + (P.negnet.length ? ` · ล็อตหักล้างติดลบ ${P.negnet.length}` : '')
+          + (P.batchesDone ? ` · ความคืบหน้า รอบ ${P.batchesDone}/${totalB} · ล็อต ${P.lotsDone || 0}/${P.lots.length}` : '')),
         h('div', { className:'max-h-64 overflow-auto' }, h('table', { className:'w-full text-xs border-collapse', 'data-testid':'crf-lots' },
           h('thead', null, h('tr', null, ['ชั้น', 'สินค้า', 'ล็อต', 'คลัง', 'คงเหลือ', 'ต้นทุน/หน่วย เดิม', 'ใหม่', 'ที่มา'].map(x => h('th', { key:x, className:th }, x)))),
           h('tbody', null, P.lots.slice(0, 300).map(r => h('tr', { key:r.layerId }, h('td', { className:td }, r.level), h('td', { className:td }, nm(r.itemId)), h('td', { className:td }, r.lot),
             h('td', { className:td }, r.locId || '-'), h('td', { className:td + ' text-right' }, fmtNum(r.remaining, 4)), h('td', { className:td + ' text-right' }, uc(r.oldUc)),
             h('td', { className:td + ' text-right' }, uc(r.newUc)), h('td', { className:td }, r.via)))))),
+        P.lots.length > 300 && h('div', { className:'text-xs text-gray-500' }, `แสดง 300 จาก ${P.lots.length} ล็อต`),
         P.items.length > 1 && h('div', { className:'text-xs mt-1' }, P.items.map(x => h('div', { key:x.itemId }, `ชั้น ${x.level} · ${nm(x.itemId)}: ${x.lots} ล็อต` + (see ? ` · ${m(x.before)} → ${m(x.after)}` : '')
           + (x.costPriceNew != null ? ` · ต้นทุนมาตรฐาน ${uc(x.costPriceOld)} → ${uc(x.costPriceNew)}` : '')))),
-        P.transit.length > 0 && h('div', { className:'text-xs mt-1' }, '🚚 ใบโอนค้างรับที่จะแก้ต้นทุนชิ้น: ', P.transit.map((t, k) => h(_DLFrag, { key:k }, k ? ', ' : '', h(DocLink, { kind:'to', id:t.toId, label:t.toNumber, inForm:true }), ' (' + nm(t.itemId) + ')'))),   // 🆕 DOCLINK
-        P.jes.length > 0 && h('div', { className:'mt-2', 'data-testid':'crf-jes' }, h('div', { className:'font-bold' }, 'JE ที่ลงบัญชีด้วยต้นทุนเกิน (ติ๊ก = สร้าง JE ปรับปรุงวันนี้)'),
-          P.jes.map(j => h('label', { key:j.jeId, className:'flex items-center gap-2 text-xs' }, h('input', { type:'checkbox', checked:!!jeSel[j.jeId], onChange:e => setJeSel({ ...jeSel, [j.jeId]:e.target.checked }) }),
+        P.transit.length > 0 && h('div', { className:'text-xs mt-1' }, '🚚 ใบโอนค้างรับ/คืนต้นทางที่จะแก้ต้นทุนชิ้น: ', P.transit.map((t, k) => h(_DLFrag, { key:k }, k ? ', ' : '', h(DocLink, { kind:'to', id:t.toId, label:t.toNumber, inForm:true }), ' (' + nm(t.itemId) + ')'))),   // 🆕 DOCLINK
+        P.jes.length > 0 && h('div', { className:'mt-2', 'data-testid':'crf-jes' }, h('div', { className:'font-bold' }, 'JE ที่ลงบัญชีด้วยต้นทุนเกิน (ติ๊ก = สร้าง JE ปรับปรุงวันนี้ · รอบ 1)'),
+          P.jes.map(j => h('label', { key:j.jeId, className:'flex items-center gap-2 text-xs' }, h('input', { type:'checkbox', disabled:!!run || busy, checked:run ? (run.jeIds || []).includes(j.jeId) : !!jeSel[j.jeId], onChange:e => setJeSel({ ...jeSel, [j.jeId]:e.target.checked }) }),
             h(DocLink, { kind:'je', id:j.jeId, label:j.jeNumber, inForm:true }), ` ${j.date} · ${nm(j.itemId)} · บัญชี ${j.account.accountCode} · เกิน ${m(j.over)}${j.approx ? ' (ประมาณ — ต้นทุนปนล็อตปกติ)' : ''} → ` + (j.side === 'cr' ? `Dr 1300 / Cr ${j.account.accountCode}` : `Dr ${j.account.accountCode} / Cr 1300`)))),
         // verify 2: ล็อต GR ผิดยังนับเป็นลัง — GL รับมูลค่าไปแล้ว ตอนนับปรับเพิ่มห้ามลง GL ซ้ำ
         (P.glCarried > 0.005 || P.qtyGap > 1e-6) && h('div', { className:'mt-2 text-xs text-red-800 bg-red-50 border border-red-300 rounded p-1', 'data-testid':'crf-glcarried' },
@@ -146908,9 +147634,26 @@ function CostRebaseModal({ item, state, dispatch, user, onClose }){
           h('div', null, 'ตอนนับสต๊อกแล้วปรับเพิ่มส่วนนี้ ต้องไม่ลง GL ซ้ำ (ใช้ปรับเพิ่มแบบ GM พิมพ์ต้นทุนเองไม่ลง JE ผลต่าง หรือบัญชีกลับ Dr กำไร / Cr 1300 เท่ายอดนี้)')),
         P.untraceable.length > 0 && h('div', { className:'mt-2 text-xs text-orange-800 bg-orange-50 border border-orange-300 rounded p-1', 'data-testid':'crf-untraceable' },
           h('div', { className:'font-bold' }, `ตามไม่ได้ (ต้องตรวจเอง) ${P.untraceable.length} รายการ`), P.untraceable.slice(0, 50).map((x, i) => h('div', { key:i }, `• ${nm(x.itemId)} · ${x.ref} — ${x.reason}`))),
-        h('textarea', { className:'border rounded w-full px-2 py-1 mt-2', rows:2, placeholder:P.needAck ? 'เหตุผล (บังคับ อย่างน้อย 20 ตัวอักษร — ที่มาของตัวคูณ)' : 'เหตุผล (บังคับ)', value:reason, onChange:e => setReason(e.target.value), 'data-testid':'crf-reason' }),
-        h('div', { className:'flex justify-end gap-2 mt-2' }, h(Button, { variant:'secondary', onClick:onClose }, 'ปิด'),
-          h(Button, { onClick:submit, disabled:!P.ok || reason.trim().length < minReason || (P.needAck && !ack), 'data-testid':'crf-submit' }, '🧮 ยืนยันแก้ต้นทุน')))));
+        // CRF2 review M1: ต้นทุนขายที่ลง GL ด้วยต้นทุนเกิน (ใบกำกับ/ขายหน้าร้าน) — รายงานเท่านั้น ระบบไม่ลง JE ให้
+        (P.salesCogs || []).length > 0 && h('div', { className:'mt-2 text-xs text-purple-900 bg-purple-50 border border-purple-300 rounded p-1', 'data-testid':'crf-salescogs' },
+          h('div', { className:'font-bold' }, `ต้นทุนขายที่ลงบัญชีด้วยต้นทุนเกิน ${P.salesCogs.length} บรรทัด` + (see ? ` · เกินรวม ${m(P.salesCogsOver)}` : '') + ' — ระบบไม่ลง JE ให้: ลง JE ปรับปรุงเอง (Dr 1300 / Cr ต้นทุนขาย) · ห้ามยกเลิกใบเหล่านี้หลังแก้'),
+          P.salesCogs.slice(0, 50).map((x, i) => h('div', { key:i }, `• ${x.siNumber} · ${nm(x.itemId)} · ${fmtNum(x.qty, 4)} หน่วยฐาน` + (see ? ` · ต้นทุนขาย ${m(x.cogs)} → ที่ถูก ~${m(x.estCorrect)} (เกิน ${m(x.over)})` : '') + (x.approx ? ' (ประมาณ)' : '') + (x.neg ? ' · ตัดติดลบ' : ''))),
+          h('div', { className:'font-bold' }, 'ระบบประทับบรรทัดเหล่านี้ → ยกเลิก/แก้จำนวนใบไม่ได้หลังเริ่มแก้ (ต้องให้ GM ลง JE/ใบลดหนี้แทน)'),
+          P.salesCogs.length > 50 && h('div', null, `… อีก ${P.salesCogs.length - 50} บรรทัด`)),
+        // CRF2 review รอบ 2: นำเข้ายอดขาย POS ของสินค้าที่กระทบ (ประมาณ · รายงานเท่านั้น)
+        (P.posCogs || []).length > 0 && h('div', { className:'mt-2 text-xs text-purple-900 bg-purple-50 border border-purple-300 rounded p-1', 'data-testid':'crf-poscogs' },
+          h('div', { className:'font-bold' }, `นำเข้ายอดขาย POS ที่ตัดต้นทุนเกิน ${P.posCogs.length} บรรทัด` + (see ? ` · เกินประมาณ ${m(P.posCogsOver)}` : '') + ' — ระบบไม่ลง JE ให้: ตรวจ JE ต้นทุนขาย POS แล้วลง JE ปรับปรุงเอง'),
+          P.posCogs.slice(0, 50).map((x, i) => h('div', { key:i }, `• ${x.importNumber} · ${x.date} · ${nm(x.itemId)} · ${fmtNum(x.qty, 4)} หน่วย` + (see ? ` · เกิน ~${m(x.estOver)} (ทั้งใบ ${m(x.cogsTotal)})` : '') + ' (ประมาณ)')),
+          P.posCogs.length > 50 && h('div', null, `… อีก ${P.posCogs.length - 50} บรรทัด`)),
+        // CRF2 review รอบ 2: costPrice ของสินค้าปลายทางยังสเกลเดิม → NEG ใหม่จะตีราคาแพงต่อ
+        (P.costPriceSuspect || []).length > 0 && h('div', { className:'mt-2 text-xs text-red-800 bg-red-50 border border-red-300 rounded p-1', 'data-testid':'crf-cpsuspect' },
+          h('div', { className:'font-bold' }, `⚠️ ต้นทุนมาตรฐาน (costPrice) ของสินค้าปลายทางยังอยู่สเกลเดิม ${P.costPriceSuspect.length} รายการ — แก้ที่ฟอร์มสินค้าเองหลังแก้ล็อต`),
+          P.costPriceSuspect.slice(0, 20).map((x, i) => h('div', { key:i }, `• ${nm(x.itemId)}` + (see ? ` · ${m(x.costPrice)} (ล็อตเดิม ~${m(x.minOld)} → ใหม่ ~${m(x.maxNew)})` : '')))),
+        h('textarea', { className:'border rounded w-full px-2 py-1 mt-2', rows:2, placeholder:P.needAck ? 'เหตุผล (บังคับ อย่างน้อย 20 ตัวอักษร — ที่มาของตัวคูณ)' : 'เหตุผล (บังคับ)', value:rsn, disabled:!!run || busy, onChange:e => setReason(e.target.value), 'data-testid':'crf-reason' }),
+        msg && h('div', { className:'text-sm font-bold ' + (msg.indexOf('⛔') === 0 ? 'text-red-700' : msg.indexOf('✅') === 0 ? 'text-green-700' : 'text-blue-800'), 'data-testid':'crf-msg' }, msg),
+        h('div', { className:'flex justify-end gap-2 mt-2' }, h(Button, { variant:'secondary', onClick:() => { stopRef.current = true; onClose(); } }, 'ปิด'),
+          busy && h(Button, { variant:'secondary', onClick:() => { stopRef.current = true; }, 'data-testid':'crf-stop' }, '⏸ หยุด'),
+          h(Button, { onClick:go, disabled:busy || !P.ok || (!run && (reason.trim().length < minReason || (P.needAck && !ack))), 'data-testid':'crf-submit' }, busy ? '⏳ กำลังแก้…' : run ? '▶️ ทำต่อ' : '🧮 ยืนยันแก้ต้นทุน')))));
 }
 function ItemEditModal({ item, state, dispatch, onClose, purposeScope, onSaved, onOpenPrices }){
   const isEdit = !!item;
